@@ -12,13 +12,6 @@ from statsbombpy import sb
 st.set_page_config(page_title="Otomatik Futbol Rakip Takip", layout="wide")
 st.title("⚽ Otomatik Futbol Rakip Takip & Optimizasyon Sistemi")
 
-# --- GÜVENLİ API ANAHTARI OKUMA ---
-try:
-    API_FOOTBALL_KEY = st.secrets["API_FOOTBALL_KEY"]
-except Exception:
-    API_FOOTBALL_KEY = ""
-API_FOOTBALL_HEADERS = {"x-apisports-key": API_FOOTBALL_KEY}
-
 # ==========================================
 # YARDIMCI & VERİ ÇEKME FONKSİYONLARI (CACHE)
 # ==========================================
@@ -31,46 +24,52 @@ def grafigi_pdf_yap(fig):
     buf.seek(0)
     return buf
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=86400)
 def superlig_maclari_getir():
-    if not API_FOOTBALL_KEY:
-        return {"hata": "API_FOOTBALL_KEY bulunamadı! Streamlit Secrets ayarını kontrol et."}
-    url = "https://v3.football.api-sports.io/fixtures"
-    params = {"league": 203, "season": 2024}
-    cevap = requests.get(url, headers=API_FOOTBALL_HEADERS, params=params).json()
-    if cevap.get("errors"):
-        return {"hata": str(cevap["errors"])}
+    url = "https://www.football-data.co.uk/mmz4281/2425/T1.csv"
+    try:
+        cevap = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+        cevap.raise_for_status()
+        df = pd.read_csv(io.StringIO(cevap.text))
+    except Exception as e:
+        return {"hata": f"Veri kaynağına bağlanılamadı: {e}"}
+
+    df = df.dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG"]).copy()
+    df["TarihDT"] = pd.to_datetime(df["Date"], dayfirst=True, errors="coerce")
+    df = df.dropna(subset=["TarihDT"]).sort_values("TarihDT", ascending=False)
+
+    def guvenli_int(val):
+        try:
+            return int(float(val)) if pd.notna(val) else 0
+        except Exception:
+            return 0
 
     maclar = []
-    for m in cevap.get("response", []):
-        if m["fixture"]["status"]["short"] == "FT":
-            maclar.append({
-                "fixture_id": m["fixture"]["id"],
-                "tarih": m["fixture"]["date"][:10],
-                "ev_sahibi": m["teams"]["home"]["name"],
-                "deplasman": m["teams"]["away"]["name"],
-                "ev_gol": m["goals"]["home"],
-                "dep_gol": m["goals"]["away"],
-                "skor": f"{m['goals']['home']} - {m['goals']['away']}",
-                "durum": m["fixture"]["status"]["short"]
-            })
-    maclar.sort(key=lambda x: x["tarih"], reverse=True)
+    for _, row in df.iterrows():
+        ev_gol = guvenli_int(row["FTHG"])
+        dep_gol = guvenli_int(row["FTAG"])
+        maclar.append({
+            "tarih": row["TarihDT"].strftime("%Y-%m-%d"),
+            "ev_sahibi": str(row["HomeTeam"]).strip(),
+            "deplasman": str(row["AwayTeam"]).strip(),
+            "ev_gol": ev_gol,
+            "dep_gol": dep_gol,
+            "skor": f"{ev_gol} - {dep_gol}",
+            "ev_sut": guvenli_int(row.get("HS", 0)),
+            "dep_sut": guvenli_int(row.get("AS", 0)),
+            "ev_isabetli": guvenli_int(row.get("HST", 0)),
+            "dep_isabetli": guvenli_int(row.get("AST", 0)),
+            "ev_korner": guvenli_int(row.get("HC", 0)),
+            "dep_korner": guvenli_int(row.get("AC", 0)),
+            "ev_faul": guvenli_int(row.get("HF", 0)),
+            "dep_faul": guvenli_int(row.get("AF", 0)),
+            "ev_sari": guvenli_int(row.get("HY", 0)),
+            "dep_sari": guvenli_int(row.get("AY", 0)),
+            "ev_kirmizi": guvenli_int(row.get("HR", 0)),
+            "dep_kirmizi": guvenli_int(row.get("AR", 0)),
+        })
+
     return {"maclar": maclar}
-
-@st.cache_data(ttl=3600)
-def superlig_mac_istatistik_getir(fixture_id: int):
-    url = "https://v3.football.api-sports.io/fixtures/statistics"
-    params = {"fixture": fixture_id}
-    cevap = requests.get(url, headers=API_FOOTBALL_HEADERS, params=params).json()
-    if cevap.get("errors"):
-        return {"hata": str(cevap["errors"])}
-
-    sonuc = []
-    for takim_veri in cevap.get("response", []):
-        takim_adi = takim_veri["team"]["name"]
-        istatistikler = {item["type"]: item["value"] for item in takim_veri["statistics"]}
-        sonuc.append({"takim": takim_adi, "istatistikler": istatistikler})
-    return {"detay": sonuc}
 
 @st.cache_data
 def euro2024_takim_takip(takim: str):
@@ -109,7 +108,6 @@ def euro2024_optimizasyon_ve_oyuncular(match_id: int, rakip_takim: str):
     events = sb.events(match_id=match_id)
     t_ev = events[events["team"] == rakip_takim]
 
-    # 5x6 Pres Matrisi
     pres_events = t_ev[t_ev["type"] == "Pressure"].dropna(subset=["location"])
     pres_matrisi = np.zeros((5, 6), dtype=int)
     for loc in pres_events["location"]:
@@ -118,7 +116,6 @@ def euro2024_optimizasyon_ve_oyuncular(match_id: int, rakip_takim: str):
         r = min(4, max(0, int(y // 16)))
         pres_matrisi[r, c] += 1
 
-    # Dinamik Programlama ile Minimum Riskli Hücum Rotası
     dp = np.full((5, 6), np.inf)
     yol = np.zeros((5, 6), dtype=int)
     dp[:, 0] = pres_matrisi[:, 0]
@@ -160,13 +157,13 @@ tab_sl, tab_euro = st.tabs(["🇹🇷 Süper Lig (Puan Durumu, Tahmin & Maç Ana
 
 # --- SEKME 1: SÜPER LİG ---
 with tab_sl:
-    st.markdown("Süper Lig 2024-25 sezonu canlı puan durumu, Poisson skor tahmini ve maç istatistikleri.")
+    st.markdown("Süper Lig 2024-25 sezonu puan durumu, Poisson skor tahmini ve maç istatistikleri.")
 
     if st.button("🔄 Süper Lig Verilerini Yükle / Yenile", type="primary"):
         with st.spinner("Süper Lig sezon verileri çekiliyor..."):
             sl_cevap = superlig_maclari_getir()
             if "hata" in sl_cevap:
-                st.error(f"API Hatası: {sl_cevap['hata']}")
+                st.error(sl_cevap["hata"])
             else:
                 st.session_state["sl_maclar"] = sl_cevap["maclar"]
 
@@ -260,60 +257,42 @@ with tab_sl:
         secilen_sl_etiket = st.selectbox("🎯 Detaylı analizini görmek istediğin maçı seç:", sl_df["etiket"].tolist())
 
         if st.button("📊 Maçı Analiz Et", type="primary"):
-            secilen_satir = sl_df[sl_df["etiket"] == secilen_sl_etiket].iloc[0]
-            with st.spinner("Maç istatistikleri çekiliyor..."):
-                detay_cevap = superlig_mac_istatistik_getir(int(secilen_satir["fixture_id"]))
+            s = sl_df[sl_df["etiket"] == secilen_sl_etiket].iloc[0]
 
-            if "hata" in detay_cevap:
-                st.error(detay_cevap["hata"])
-            elif len(detay_cevap.get("detay", [])) == 2:
-                ev, dep = detay_cevap["detay"][0], detay_cevap["detay"][1]
-                ev_ist, dep_ist = ev["istatistikler"], dep["istatistikler"]
+            st.subheader(f"⚔️ {s['ev_sahibi']}  {s['skor']}  {s['deplasman']}")
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Toplam Şut", f"{s['ev_sut']} - {s['dep_sut']}")
+            k2.metric("İsabetli Şut", f"{s['ev_isabetli']} - {s['dep_isabetli']}")
+            k3.metric("Korner", f"{s['ev_korner']} - {s['dep_korner']}")
+            k4.metric("Faul", f"{s['ev_faul']} - {s['dep_faul']}")
 
-                st.subheader(f"⚔️ {ev['takim']}  {secilen_satir['skor']}  {dep['takim']}")
-                k1, k2, k3, k4 = st.columns(4)
-                k1.metric("Topla Oynama", f"{ev_ist.get('Ball Possession', '-')} / {dep_ist.get('Ball Possession', '-')}")
-                k2.metric("Toplam Şut", f"{ev_ist.get('Total Shots', 0)} - {dep_ist.get('Total Shots', 0)}")
-                k3.metric("İsabetli Şut", f"{ev_ist.get('Shots on Goal', 0)} - {dep_ist.get('Shots on Goal', 0)}")
-                k4.metric("Pas İsabeti", f"{ev_ist.get('Passes %', '-')} / {dep_ist.get('Passes %', '-')}")
+            etiketler = ["Toplam Şut", "İsabetli Şut", "Korner", "Faul", "Sarı Kart", "Kırmızı Kart"]
+            ev_degerler = [s["ev_sut"], s["ev_isabetli"], s["ev_korner"], s["ev_faul"], s["ev_sari"], s["ev_kirmizi"]]
+            dep_degerler = [s["dep_sut"], s["dep_isabetli"], s["dep_korner"], s["dep_faul"], s["dep_sari"], s["dep_kirmizi"]]
 
-                def sayi_yap(val):
-                    return 0 if val is None else float(str(val).replace("%", "").strip())
+            fig, ax = plt.subplots(figsize=(9, 4.5))
+            fig.patch.set_facecolor("#0e1117")
+            ax.set_facecolor("#0e1117")
+            y = np.arange(len(etiketler))
+            h = 0.35
+            bar1 = ax.barh(y - h/2, ev_degerler, h, label=s["ev_sahibi"], color="#00d4ff")
+            bar2 = ax.barh(y + h/2, dep_degerler, h, label=s["deplasman"], color="#ff4b4b")
+            ax.set_yticks(y); ax.set_yticklabels(etiketler, color="white", fontsize=10)
+            ax.invert_yaxis(); ax.tick_params(axis="x", colors="white")
+            for sp in ["top", "right"]: ax.spines[sp].set_visible(False)
+            for sp in ["bottom", "left"]: ax.spines[sp].set_color("#444444")
+            ax.bar_label(bar1, padding=4, color="white", fmt="%g", fontsize=9)
+            ax.bar_label(bar2, padding=4, color="white", fmt="%g", fontsize=9)
+            ax.legend(facecolor="#1e222b", edgecolor="none", labelcolor="white")
+            ax.set_title(f"{s['ev_sahibi']} {s['skor']} {s['deplasman']} — Maç Raporu", color="white", fontsize=12, pad=10)
+            st.pyplot(fig)
 
-                grafik_metrikleri = [
-                    ("Total Shots", "Toplam Şut"), ("Shots on Goal", "İsabetli Şut"),
-                    ("Shots insidebox", "Ceza Sahası İçi Şut"), ("Corner Kicks", "Korner"),
-                    ("Fouls", "Faul"), ("Goalkeeper Saves", "Kaleci Kurtarışı")
-                ]
-                etiketler = [tr for _, tr in grafik_metrikleri]
-                ev_degerler = [sayi_yap(ev_ist.get(en, 0)) for en, _ in grafik_metrikleri]
-                dep_degerler = [sayi_yap(dep_ist.get(en, 0)) for en, _ in grafik_metrikleri]
-
-                fig, ax = plt.subplots(figsize=(9, 4.5))
-                fig.patch.set_facecolor("#0e1117")
-                ax.set_facecolor("#0e1117")
-                y = np.arange(len(etiketler))
-                h = 0.35
-                bar1 = ax.barh(y - h/2, ev_degerler, h, label=ev["takim"], color="#00d4ff")
-                bar2 = ax.barh(y + h/2, dep_degerler, h, label=dep["takim"], color="#ff4b4b")
-                ax.set_yticks(y); ax.set_yticklabels(etiketler, color="white", fontsize=10)
-                ax.invert_yaxis(); ax.tick_params(axis="x", colors="white")
-                for s in ["top", "right"]: ax.spines[s].set_visible(False)
-                for s in ["bottom", "left"]: ax.spines[s].set_color("#444444")
-                ax.bar_label(bar1, padding=4, color="white", fmt="%g", fontsize=9)
-                ax.bar_label(bar2, padding=4, color="white", fmt="%g", fontsize=9)
-                ax.legend(facecolor="#1e222b", edgecolor="none", labelcolor="white")
-                ax.set_title(f"{ev['takim']} {secilen_satir['skor']} {dep['takim']} — Maç Raporu", color="white", fontsize=12, pad=10)
-                st.pyplot(fig)
-
-                st.download_button(
-                    label="📄 Bu Maçın Raporunu PDF İndir",
-                    data=grafigi_pdf_yap(fig),
-                    file_name=f"superlig_{ev['takim']}_{dep['takim']}.pdf",
-                    mime="application/pdf"
-                )
-            else:
-                st.warning("Bu maç için henüz detaylı istatistik verisi girilmemiş.")
+            st.download_button(
+                label="📄 Bu Maçın Raporunu PDF İndir",
+                data=grafigi_pdf_yap(fig),
+                file_name=f"superlig_{s['ev_sahibi']}_{s['deplasman']}.pdf",
+                mime="application/pdf"
+            )
 
 # --- SEKME 2: EURO 2024 ---
 with tab_euro:
