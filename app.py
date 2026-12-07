@@ -17,7 +17,7 @@ st.title("⚽ Otomatik Futbol Rakip Takip & Optimizasyon Sistemi")
 # ==========================================
 LIGLER = {
     "🇹🇷 Süper Lig": "T1",
-    "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier Lig": "E0",
+    "🇬🇧 Premier Lig": "E0",
     "🇪🇸 La Liga": "SP1",
     "🇮🇹 Serie A": "I1",
     "🇩🇪 Bundesliga": "D1",
@@ -185,6 +185,121 @@ def radar_grafigi_ciz(ozet_df: pd.DataFrame, t1: str, t2: str):
     ax.set_title(f"{t1} vs {t2} — Lig İçi Profil Kıyaslaması", color="white", fontsize=12, pad=18)
     return fig
 
+def kmeans_ve_pca_calistir(ozet_df: pd.DataFrame, k: int = 3):
+    X = ozet_df.values.astype(float)
+    std = np.where(X.std(axis=0) == 0, 1.0, X.std(axis=0))
+    X_std = (X - X.mean(axis=0)) / std
+
+    # PCA (SVD ile 2 boyut)
+    _, S, Vt = np.linalg.svd(X_std, full_matrices=False)
+    pca_2d = X_std @ Vt[:2].T
+    varyans_orani = (S ** 2) / np.sum(S ** 2)
+
+    # K-Means (NumPy)
+    rng = np.random.default_rng(42)
+    merkezler = X_std[rng.choice(len(X_std), size=k, replace=False)]
+    etiketler = np.zeros(len(X_std), dtype=int)
+    for _ in range(100):
+        mesafeler = np.linalg.norm(X_std[:, None, :] - merkezler[None, :, :], axis=2)
+        yeni_etiketler = np.argmin(mesafeler, axis=1)
+        if np.array_equal(etiketler, yeni_etiketler):
+            break
+        etiketler = yeni_etiketler
+        for i in range(k):
+            if np.any(etiketler == i):
+                merkezler[i] = X_std[etiketler == i].mean(axis=0)
+
+    sonuc_df = ozet_df.copy()
+    sonuc_df["Küme"] = [f"Küme {e + 1}" for e in etiketler]
+    sonuc_df["PC1"] = pca_2d[:, 0]
+    sonuc_df["PC2"] = pca_2d[:, 1]
+    return sonuc_df, varyans_orani[:2]
+
+@st.cache_data(ttl=3600)
+def monte_carlo_simule_et(tum_maclar_df: pd.DataFrame, takim_listesi: list, n_sim: int = 5000):
+    n_takim = len(takim_listesi)
+    t_idx = {t: i for i, t in enumerate(takim_listesi)}
+
+    lig_ev_ort = max(0.5, tum_maclar_df["ev_gol"].mean())
+    lig_dep_ort = max(0.5, tum_maclar_df["dep_gol"].mean())
+
+    ev_hucum, ev_sav, dep_hucum, dep_sav = {}, {}, {}, {}
+    for t in takim_listesi:
+        em = tum_maclar_df[tum_maclar_df["ev_sahibi"] == t]
+        dm = tum_maclar_df[tum_maclar_df["deplasman"] == t]
+        ev_hucum[t] = (em["ev_gol"].mean() / lig_ev_ort) if len(em) > 0 else 1.0
+        ev_sav[t] = (em["dep_gol"].mean() / lig_dep_ort) if len(em) > 0 else 1.0
+        dep_hucum[t] = (dm["dep_gol"].mean() / lig_dep_ort) if len(dm) > 0 else 1.0
+        dep_sav[t] = (dm["ev_gol"].mean() / lig_ev_ort) if len(dm) > 0 else 1.0
+
+    oynanan = set(zip(tum_maclar_df["ev_sahibi"], tum_maclar_df["deplasman"]))
+    tum_fikstur = [(e, d) for e in takim_listesi for d in takim_listesi if e != d]
+    kalan_maclar = [m for m in tum_fikstur if m not in oynanan]
+
+    # Sezon bitmişse mevcut güçlerle sıfırdan tam sezon simüle et
+    if len(kalan_maclar) == 0:
+        mod = "Tam Sezon (Mevcut Güçlerle Yeniden Simülasyon)"
+        simulasyon_maclari = tum_fikstur
+        mevcut_puan = np.zeros(n_takim, dtype=int)
+        mevcut_av = np.zeros(n_takim, dtype=int)
+    else:
+        mod = f"Kalan {len(kalan_maclar)} Maç Simülasyonu"
+        simulasyon_maclari = kalan_maclar
+        mevcut_puan = np.zeros(n_takim, dtype=int)
+        mevcut_av = np.zeros(n_takim, dtype=int)
+        for _, r in tum_maclar_df.iterrows():
+            ei, di = t_idx[r["ev_sahibi"]], t_idx[r["deplasman"]]
+            eg, dg = r["ev_gol"], r["dep_gol"]
+            mevcut_av[ei] += eg - dg
+            mevcut_av[di] += dg - eg
+            if eg > dg:
+                mevcut_puan[ei] += 3
+            elif eg < dg:
+                mevcut_puan[di] += 3
+            else:
+                mevcut_puan[ei] += 1
+                mevcut_puan[di] += 1
+
+    rng = np.random.default_rng(42)
+    puanlar = np.tile(mevcut_puan, (n_sim, 1))
+    averajlar = np.tile(mevcut_av, (n_sim, 1))
+
+    for ev, dep in simulasyon_maclari:
+        lam_ev = max(0.2, ev_hucum[ev] * dep_sav[dep] * lig_ev_ort)
+        lam_dep = max(0.2, dep_hucum[dep] * ev_sav[ev] * lig_dep_ort)
+        eg = rng.poisson(lam_ev, size=n_sim)
+        dg = rng.poisson(lam_dep, size=n_sim)
+        ei, di = t_idx[ev], t_idx[dep]
+
+        puanlar[:, ei] += np.where(eg > dg, 3, np.where(eg == dg, 1, 0))
+        puanlar[:, di] += np.where(dg > eg, 3, np.where(eg == dg, 1, 0))
+        averajlar[:, ei] += eg - dg
+        averajlar[:, di] += dg - eg
+
+    # Sıralama (Puan + Averaj)
+    skor_anahtari = puanlar * 1000 + averajlar
+    siralamalar = np.argsort(-skor_anahtari, axis=1)
+
+    sampiyon = np.zeros(n_takim)
+    ilk4 = np.zeros(n_takim)
+    kume_dusme = np.zeros(n_takim)
+
+    for s in range(n_sim):
+        sira = siralamalar[s]
+        sampiyon[sira[0]] += 1
+        ilk4[sira[:4]] += 1
+        kume_dusme[sira[-3:]] += 1
+
+    sonuc_df = pd.DataFrame({
+        "Takım": takim_listesi,
+        "Beklenen Puan": np.round(puanlar.mean(axis=0), 1),
+        "Şampiyonluk (%)": np.round(sampiyon / n_sim * 100, 1),
+        "İlk 4 (%)": np.round(ilk4 / n_sim * 100, 1),
+        "Küme Düşme (%)": np.round(kume_dusme / n_sim * 100, 1),
+    }).sort_values(["Beklenen Puan", "Şampiyonluk (%)"], ascending=False).reset_index(drop=True)
+    sonuc_df.index = sonuc_df.index + 1
+    return sonuc_df, mod
+
 @st.cache_data
 def euro2024_takim_takip(takim: str):
     matches = sb.matches(competition_id=55, season_id=282)
@@ -279,9 +394,10 @@ with st.sidebar:
 # ==========================================
 # ARAYÜZ SEKMELERİ
 # ==========================================
-tab_lig, tab_radar, tab_euro = st.tabs([
+tab_lig, tab_radar, tab_ml, tab_euro = st.tabs([
     f"{secilen_lig_adi} (Puan, Tahmin & Maç)",
-    "📈 Elo Güç Sıralaması & Radar Kıyaslama",
+    "📈 Elo & Radar Kıyaslama",
+    "🤖 ML Kümeleme & Monte Carlo",
     "🇪🇺 Euro 2024 (Saha, Oyuncu & PDF)"
 ])
 
@@ -478,7 +594,69 @@ with tab_radar:
         else:
             st.info("Kıyaslama için iki farklı takım seç.")
 
-# --- SEKME 3: EURO 2024 ---
+# --- SEKME 3: ML KÜMELEME & MONTE CARLO ---
+with tab_ml:
+    if not tum_maclar_df.empty:
+        ozet_df = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
+
+        st.subheader(f"🧩 {secilen_lig_adi} Oyun Stili Kümeleme (K-Means + PCA)")
+        k_sayisi = st.slider("Küme Sayısı (K):", min_value=2, max_value=5, value=3)
+        kume_df, varyans = kmeans_ve_pca_calistir(ozet_df, k=k_sayisi)
+
+        renkler = ["#00d4ff", "#ff4b4b", "#00e676", "#ffbe0b", "#c77dff"]
+        fig_pca, ax_pca = plt.subplots(figsize=(9.5, 5.5))
+        fig_pca.patch.set_facecolor("#0e1117")
+        ax_pca.set_facecolor("#161b22")
+
+        for i in range(k_sayisi):
+            k_adi = f"Küme {i + 1}"
+            alt = kume_df[kume_df["Küme"] == k_adi]
+            ax_pca.scatter(alt["PC1"], alt["PC2"], s=130, color=renkler[i], label=k_adi, edgecolors="white", linewidth=0.8)
+            for takim_adi, row in alt.iterrows():
+                ax_pca.annotate(
+                    takim_adi,
+                    (row["PC1"], row["PC2"]),
+                    textcoords="offset points",
+                    xytext=(6, 5),
+                    color="white",
+                    fontsize=8.5
+                )
+
+        ax_pca.axhline(0, color="#333b48", linestyle="--", linewidth=0.8)
+        ax_pca.axvline(0, color="#333b48", linestyle="--", linewidth=0.8)
+        ax_pca.set_xlabel(f"PC1 (Açıklanan Varyans: %{varyans[0]*100:.1f})", color="white")
+        ax_pca.set_ylabel(f"PC2 (Açıklanan Varyans: %{varyans[1]*100:.1f})", color="white")
+        ax_pca.tick_params(colors="white")
+        for sp in ["top", "right"]: ax_pca.spines[sp].set_visible(False)
+        for sp in ["bottom", "left"]: ax_pca.spines[sp].set_color("#444444")
+        ax_pca.legend(facecolor="#1e222b", edgecolor="none", labelcolor="white")
+        ax_pca.set_title(f"{secilen_lig_adi} — K-Means (K={k_sayisi}) & PCA Oyun Stili Haritası", color="white", fontsize=12, pad=12)
+        st.pyplot(fig_pca)
+
+        st.markdown("**Küme Bazlı Ortalama İstatistik Profilleri**")
+        kume_ozet = kume_df.groupby("Küme")[["Gol/Maç", "Yenen Gol/Maç", "Şut/Maç", "İsabetli Şut/Maç", "Korner/Maç", "Faul/Maç"]].mean().round(2)
+        st.dataframe(kume_ozet, use_container_width=True)
+
+        st.divider()
+        st.subheader(f"🎲 {secilen_lig_adi} Monte Carlo Sezon Simülasyonu")
+        n_sim = st.slider("Simülasyon Sayısı:", min_value=1000, max_value=10000, value=5000, step=1000)
+
+        if st.button("🚀 Monte Carlo Simülasyonunu Çalıştır", type="primary"):
+            with st.spinner(f"{n_sim:,} sezon simüle ediliyor..."):
+                mc_df, mc_mod = monte_carlo_simule_et(tum_maclar_df, takim_listesi, n_sim=n_sim)
+            st.caption(f"Simülasyon Modu: **{mc_mod}**")
+            st.dataframe(mc_df, use_container_width=True)
+
+            c_mc1, c_mc2 = st.columns(2)
+            with c_mc1:
+                st.markdown("**🏆 Şampiyonluk Olasılıkları (%)**")
+                st.bar_chart(mc_df.set_index("Takım")["Şampiyonluk (%)"].head(6), color="#00d4ff")
+            with c_mc2:
+                st.markdown("**⬇️ Küme Düşme Riski (%)**")
+                risk_df = mc_df.sort_values("Küme Düşme (%)", ascending=False).head(6)
+                st.bar_chart(risk_df.set_index("Takım")["Küme Düşme (%)"], color="#ff4b4b")
+
+# --- SEKME 4: EURO 2024 ---
 with tab_euro:
     st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru ve oyuncu liderleri.")
 
@@ -556,10 +734,6 @@ with tab_euro:
             st.markdown("**🔥 En Çok Pres Yapan 5 Oyuncu**")
             pres_df = pd.DataFrame(list(detay["pres_liderleri"].items()), columns=["Oyuncu", "Pres"])
             st.bar_chart(pres_df.set_index("Oyuncu"), color="#ff4b4b")
-        with o_col2:
-            st.markdown("**🎯 En Çok Pas Yapan 5 Oyuncu**")
-            pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
-            st.bar_chart(pas_df.set_index("Oyuncu"), color="#00d4ff")
         with o_col2:
             st.markdown("**🎯 En Çok Pas Yapan 5 Oyuncu**")
             pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
