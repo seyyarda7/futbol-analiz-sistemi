@@ -12,8 +12,159 @@ import plotly.graph_objects as go
 from mplsoccer import Pitch
 from statsbombpy import sb
 
-st.set_page_config(page_title="Otomatik Futbol Rakip Takip", layout="wide")
-st.title("⚽ Otomatik Futbol Rakip Takip & Optimizasyon Sistemi")
+st.set_page_config(
+    page_title="Futbol Veri Analitiği & Scout Sistemi",
+    page_icon="⚽",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# ==========================================
+# ÖZEL CSS — CARBON & NEON + GLASSMORPHISM
+# ==========================================
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap');
+
+html, body, [class*="css"] {
+    font-family: 'Space Grotesk', sans-serif;
+}
+
+/* Arka Plan */
+.stApp {
+    background: radial-gradient(circle at 15% 10%, #131c31 0%, #0B0F19 55%, #070a12 100%);
+    color: #F1F5F9;
+}
+
+/* Gereksiz Streamlit Footer & Üst Çizgi Temizliği */
+footer {visibility: hidden;}
+#MainMenu {visibility: hidden;}
+
+/* Hero Banner */
+.hero-banner {
+    background: linear-gradient(135deg, rgba(0, 212, 255, 0.14) 0%, rgba(19, 26, 42, 0.92) 55%, rgba(0, 230, 118, 0.10) 100%);
+    border: 1px solid rgba(0, 212, 255, 0.28);
+    border-radius: 16px;
+    padding: 22px 28px;
+    margin-bottom: 18px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.hero-title {
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    margin: 0;
+    background: linear-gradient(90deg, #FFFFFF 0%, #00D4FF 60%, #00E676 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+.hero-sub {
+    color: #94A3B8;
+    font-size: 0.95rem;
+    margin-top: 6px;
+    margin-bottom: 0;
+}
+.live-badge {
+    display: inline-block;
+    background: rgba(0, 230, 118, 0.14);
+    color: #00E676;
+    border: 1px solid rgba(0, 230, 118, 0.4);
+    border-radius: 999px;
+    padding: 3px 12px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-family: 'JetBrains Mono', monospace;
+    margin-bottom: 8px;
+}
+
+/* Glassmorphism KPI Kartları (st.metric) */
+div[data-testid="stMetric"] {
+    background: rgba(19, 26, 42, 0.72);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 14px;
+    padding: 14px 18px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+    transition: transform 0.2s ease, border-color 0.2s ease;
+}
+div[data-testid="stMetric"]:hover {
+    transform: translateY(-2px);
+    border-color: rgba(0, 212, 255, 0.55);
+}
+div[data-testid="stMetricValue"] {
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 700;
+    color: #FFFFFF;
+}
+div[data-testid="stMetricLabel"] {
+    color: #94A3B8;
+    font-size: 0.85rem;
+}
+
+/* Pill Tarzı Sekmeler (st.tabs) */
+button[data-baseweb="tab"] {
+    background: rgba(19, 26, 42, 0.75) !important;
+    border: 1px solid rgba(148, 163, 184, 0.18) !important;
+    border-radius: 10px !important;
+    padding: 8px 16px !important;
+    margin-right: 6px !important;
+    color: #CBD5E1 !important;
+    font-weight: 600 !important;
+    transition: all 0.2s ease !important;
+}
+button[data-baseweb="tab"][aria-selected="true"] {
+    background: linear-gradient(90deg, rgba(0, 212, 255, 0.22), rgba(0, 230, 118, 0.18)) !important;
+    border-color: #00D4FF !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 0 14px rgba(0, 212, 255, 0.25);
+}
+div[data-baseweb="tab-highlight"] {
+    display: none;
+}
+
+/* Broadcast Skorbord & Olasılık Barı */
+.broadcast-card {
+    background: linear-gradient(180deg, rgba(22, 31, 50, 0.95) 0%, rgba(13, 18, 30, 0.95) 100%);
+    border: 1px solid rgba(0, 212, 255, 0.25);
+    border-radius: 14px;
+    padding: 18px 22px;
+    margin: 12px 0 18px 0;
+}
+.broadcast-teams {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 1.25rem;
+    font-weight: 700;
+    margin-bottom: 12px;
+}
+.prob-bar {
+    display: flex;
+    width: 100%;
+    height: 30px;
+    border-radius: 8px;
+    overflow: hidden;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.85rem;
+    font-weight: 700;
+}
+.prob-ev { background: linear-gradient(90deg, #0099cc, #00D4FF); color: #051019; display: flex; align-items: center; justify-content: center; }
+.prob-ber { background: #475569; color: #F8FAFC; display: flex; align-items: center; justify-content: center; }
+.prob-dep { background: linear-gradient(90deg, #ff4b4b, #cc2936); color: #FFFFFF; display: flex; align-items: center; justify-content: center; }
+
+/* Otomatik Scout Yorumu Kutusu */
+.insight-box {
+    background: rgba(0, 212, 255, 0.08);
+    border-left: 4px solid #00D4FF;
+    border-radius: 0 12px 12px 0;
+    padding: 14px 18px;
+    margin: 12px 0 18px 0;
+    color: #E2E8F0;
+    font-size: 0.94rem;
+    line-height: 1.55;
+}
+</style>
+""", unsafe_allow_html=True)
 
 # ==========================================
 # SABİTLER (LİGLER & SEZONLAR)
@@ -30,6 +181,9 @@ SEZONLAR = {
     "2024-25": "2425",
     "2023-24": "2324",
 }
+
+BG_DARK = "#0B0F19"
+PLOT_BG = "#131A2A"
 
 # ==========================================
 # YARDIMCI & PDF FONKSİYONLARI
@@ -151,7 +305,12 @@ def elo_hesapla(kronolojik_df: pd.DataFrame, takim_listesi: list):
         gecmis[dep].append(round(elo[dep], 1))
 
     elo_df = pd.DataFrame([
-        {"Takım": t, "Elo Puanı": round(v, 1), "Başlangıca Göre": round(v - 1500.0, 1)}
+        {
+            "Takım": t,
+            "Elo Puanı": round(v, 1),
+            "Değişim": round(v - 1500.0, 1),
+            "Sezon Trendi": gecmis[t]
+        }
         for t, v in elo.items()
     ]).sort_values("Elo Puanı", ascending=False).reset_index(drop=True)
     elo_df.index = elo_df.index + 1
@@ -259,21 +418,21 @@ def radar_grafigi_ciz(ozet_df: pd.DataFrame, t1: str, t2: str):
     acilar += acilar[:1]
 
     fig, ax = plt.subplots(figsize=(6.5, 5.5), subplot_kw=dict(polar=True))
-    fig.patch.set_facecolor("#0e1117")
-    ax.set_facecolor("#161b22")
+    fig.patch.set_facecolor(BG_DARK)
+    ax.set_facecolor(PLOT_BG)
 
-    ax.plot(acilar, v1, color="#00d4ff", linewidth=2.5, label=t1)
-    ax.fill(acilar, v1, color="#00d4ff", alpha=0.25)
-    ax.plot(acilar, v2, color="#ff4b4b", linewidth=2.5, label=t2)
-    ax.fill(acilar, v2, color="#ff4b4b", alpha=0.25)
+    ax.plot(acilar, v1, color="#00D4FF", linewidth=2.5, label=t1)
+    ax.fill(acilar, v1, color="#00D4FF", alpha=0.25)
+    ax.plot(acilar, v2, color="#FF4B4B", linewidth=2.5, label=t2)
+    ax.fill(acilar, v2, color="#FF4B4B", alpha=0.25)
 
     ax.set_xticks(acilar[:-1])
     ax.set_xticklabels(etiketler, color="white", fontsize=10, fontweight="bold")
     ax.set_ylim(0, 1.05)
     ax.set_yticklabels([])
-    ax.grid(color="#333b48", linestyle="--", linewidth=0.8)
-    ax.spines["polar"].set_color("#444c5c")
-    ax.legend(loc="upper right", bbox_to_anchor=(1.28, 1.12), facecolor="#1e222b", edgecolor="none", labelcolor="white")
+    ax.grid(color="#334155", linestyle="--", linewidth=0.8)
+    ax.spines["polar"].set_color("#475569")
+    ax.legend(loc="upper right", bbox_to_anchor=(1.28, 1.12), facecolor="#1E293B", edgecolor="none", labelcolor="white")
     ax.set_title(f"{t1} vs {t2} — Lig İçi Profil Kıyaslaması", color="white", fontsize=12, pad=18)
     return fig
 
@@ -496,7 +655,6 @@ def euro2024_mac_detay_analiz(match_id: int, rakip_takim: str):
             "sonuc": str(s_row.get("shot_outcome", ""))
         })
 
-    # Saha İçi Aksiyon Isı Haritası Verisi (Tüm Oyuncular)
     aksiyon_ev = t_ev.dropna(subset=["location", "player"])
     aksiyon_listesi = [
         {"oyuncu": str(r["player"]), "x": float(r["location"][0]), "y": float(r["location"][1])}
@@ -524,7 +682,7 @@ def euro_pres_fig_olustur(detay, aktif_takim, rakip_adi):
     optimum_satirlar = detay["optimum_satirlar"]
     pitch = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
     fig, ax = pitch.draw(figsize=(10, 6))
-    fig.patch.set_facecolor('#0e1117')
+    fig.patch.set_facecolor(BG_DARK)
 
     max_pres = pres_matrisi.max() if pres_matrisi.max() > 0 else 1
     for r in range(5):
@@ -551,7 +709,7 @@ def euro_pas_fig_olustur(detay, aktif_takim, rakip_adi, min_pas=3):
 
     pitch_p = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
     fig_p, ax_p = pitch_p.draw(figsize=(10, 6))
-    fig_p.patch.set_facecolor('#0e1117')
+    fig_p.patch.set_facecolor(BG_DARK)
 
     konum_map = {r["player"]: (r["x"], r["y"], r["pas_sayisi"]) for _, r in konum_df.iterrows()}
     filtre_bag = bag_df[bag_df["sayi"] >= min_pas] if not bag_df.empty else pd.DataFrame()
@@ -563,7 +721,7 @@ def euro_pas_fig_olustur(detay, aktif_takim, rakip_adi, min_pas=3):
             x2, y2, _ = konum_map[b["p2"]]
             lw = 1.0 + 5.5 * (b["sayi"] / max_bag)
             alpha = 0.25 + 0.65 * (b["sayi"] / max_bag)
-            ax_p.plot([x1, x2], [y1, y2], color="#00d4ff", linewidth=lw, alpha=alpha, zorder=2)
+            ax_p.plot([x1, x2], [y1, y2], color="#00D4FF", linewidth=lw, alpha=alpha, zorder=2)
 
     max_p = konum_df["pas_sayisi"].max() if konum_df["pas_sayisi"].max() > 0 else 1
     for _, r in konum_df.iterrows():
@@ -586,7 +744,7 @@ def euro_sut_fig_olustur(detay, aktif_takim, rakip_adi):
 
     pitch_s = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
     fig_s, ax_s = pitch_s.draw(figsize=(10, 6))
-    fig_s.patch.set_facecolor('#0e1117')
+    fig_s.patch.set_facecolor(BG_DARK)
     ax_s.set_xlim(55, 122)
 
     gol_df = sut_df[sut_df["gol"]]
@@ -615,9 +773,9 @@ def euro_sut_fig_olustur(detay, aktif_takim, rakip_adi):
     return fig_s, toplam_sut, toplam_gol, toplam_xg
 
 def euro_isi_haritasi_olustur(aksiyon_df, baslik):
-    pitch_h = Pitch(pitch_type='statsbomb', pitch_color='#0e1117', line_color='#c7d5cc', line_zorder=2)
+    pitch_h = Pitch(pitch_type='statsbomb', pitch_color=BG_DARK, line_color='#c7d5cc', line_zorder=2)
     fig_h, ax_h = pitch_h.draw(figsize=(10, 6))
-    fig_h.patch.set_facecolor('#0e1117')
+    fig_h.patch.set_facecolor(BG_DARK)
 
     bin_stat = pitch_h.bin_statistic(aksiyon_df["x"], aksiyon_df["y"], statistic="count", bins=(12, 8))
     hm = pitch_h.heatmap(bin_stat, ax=ax_h, cmap="hot", edgecolors="#22312b", alpha=0.85, zorder=1)
@@ -629,16 +787,74 @@ def euro_isi_haritasi_olustur(aksiyon_df, baslik):
     return fig_h
 
 # ==========================================
-# SOL MENÜ (LİG & SEZON SEÇİMİ)
+# SOL MENÜ (LİG, SEZON & METODOLOJİ)
 # ==========================================
 with st.sidebar:
-    st.header("⚙️ Lig & Sezon Ayarları")
-    secilen_lig_adi = st.selectbox("Lig Seç:", list(LIGLER.keys()), index=0)
-    secilen_sezon_adi = st.selectbox("Sezon Seç:", list(SEZONLAR.keys()), index=0)
-    if st.button("🔄 Verileri Zorla Yenile"):
+    st.markdown("### ⚽ SCOUT ANALİTİK PRO")
+    st.caption("Çoklu Lig, Makine Öğrenmesi & Taktiksel Optimizasyon")
+    st.divider()
+
+    secilen_lig_adi = st.selectbox("🌍 Lig Seç:", list(LIGLER.keys()), index=0)
+    secilen_sezon_adi = st.selectbox("📅 Sezon Seç:", list(SEZONLAR.keys()), index=0)
+    if st.button("🔄 Verileri Zorla Yenile", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
-    st.caption("Veri Kaynakları: football-data.co.uk & StatsBomb Open Data")
+
+    st.divider()
+    with st.expander("📐 Akademik Metodoloji & Formüller"):
+        st.markdown("**1. Poisson Skor Modeli**")
+        st.latex(r"P(X=k) = \frac{\lambda^k e^{-\lambda}}{k!}")
+        st.markdown("**2. Dinamik Elo Reyting**")
+        st.latex(r"E_A = \frac{1}{1 + 10^{(R_B - (R_A + 60))/400}}")
+        st.markdown("**3. Z-Score & Anomali**")
+        st.latex(r"z = \frac{x - \mu}{\sigma}, \quad |z| \ge 2.0")
+        st.markdown("**4. PCA (SVD) & K-Means**")
+        st.latex(r"X_{std} = U \Sigma V^T")
+        st.markdown("**5. Dinamik Programlama (Optimum Rota)**")
+        st.latex(r"dp[r,c] = P[r,c] + \min_{r' \in [r-1,r+1]} dp[r', c-1]")
+
+    st.caption("Veri: football-data.co.uk & StatsBomb Open Data")
+
+# ==========================================
+# VERİ YÜKLEME & HERO BANNER
+# ==========================================
+with st.spinner(f"{secilen_lig_adi} ({secilen_sezon_adi}) verileri yükleniyor..."):
+    lig_cevap = lig_maclari_getir(LIGLER[secilen_lig_adi], SEZONLAR[secilen_sezon_adi])
+
+if "hata" in lig_cevap:
+    st.error(lig_cevap["hata"])
+    tum_maclar_df = pd.DataFrame()
+    takim_listesi = []
+else:
+    tum_maclar_df = pd.DataFrame(lig_cevap["maclar"])
+    takim_listesi = sorted(list(set(tum_maclar_df["ev_sahibi"]).union(set(tum_maclar_df["deplasman"]))))
+
+# Hero Banner
+st.markdown(f"""
+<div class="hero-banner">
+    <div class="live-badge">● CANLI VERİ • {len(tum_maclar_df)} MAÇ ANALİZ EDİLDİ</div>
+    <h1 class="hero-title">Otomatik Futbol Rakip Takip & Optimizasyon Sistemi</h1>
+    <p class="hero-sub">{secilen_lig_adi} ({secilen_sezon_adi}) & Euro 2024 — Poisson, Dinamik Elo, K-Means/PCA, Monte Carlo, Z-Score & Saha Scout Platformu</p>
+</div>
+""", unsafe_allow_html=True)
+
+# Hızlı Üst Özet KPI Kartları
+if not tum_maclar_df.empty:
+    kronolojik_genel = tum_maclar_df.sort_values("tarih")
+    puan_df_genel = puan_durumu_hesapla(kronolojik_genel, takim_listesi)
+    elo_df_genel, elo_gecmis_genel = elo_hesapla(kronolojik_genel, takim_listesi)
+    ozet_df_genel = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
+    z_df_genel = zscore_hesapla(ozet_df_genel)
+
+    h1, h2, h3, h4 = st.columns(4)
+    h1.metric("🏆 Puan Lideri", puan_df_genel.iloc[0]["Takım"], f"{puan_df_genel.iloc[0]['Puan']} Puan")
+    h2.metric("⚡ En Yüksek Elo", elo_df_genel.iloc[0]["Takım"], f"{elo_df_genel.iloc[0]['Elo Puanı']} Elo")
+    gol_ort = (tum_maclar_df["ev_gol"] + tum_maclar_df["dep_gol"]).mean()
+    h3.metric("⚽ Maç Başına Gol", f"{gol_ort:.2f}", f"{len(takim_listesi)} Takım")
+    en_z_takim = z_df_genel["Bileşik Z-Score"].idxmax()
+    h4.metric("📐 İstatistiksel Lider", en_z_takim, f"{z_df_genel.loc[en_z_takim, 'Bileşik Z-Score']:+.2f} σ")
+
+st.write("")
 
 # ==========================================
 # ARAYÜZ SEKMELERİ
@@ -651,28 +867,11 @@ tab_lig, tab_radar, tab_ml, tab_zscore, tab_euro = st.tabs([
     "🇪🇺 Euro 2024 (Saha, Pas Ağı & Isı)"
 ])
 
-with st.spinner(f"{secilen_lig_adi} ({secilen_sezon_adi}) verileri yükleniyor..."):
-    lig_cevap = lig_maclari_getir(LIGLER[secilen_lig_adi], SEZONLAR[secilen_sezon_adi])
-
-if "hata" in lig_cevap:
-    st.error(lig_cevap["hata"])
-    tum_maclar_df = pd.DataFrame()
-    takim_listesi = []
-else:
-    tum_maclar_df = pd.DataFrame(lig_cevap["maclar"])
-    takim_listesi = sorted(list(set(tum_maclar_df["ev_sahibi"]).union(set(tum_maclar_df["deplasman"]))))
-
 # --- SEKME 1: LİG ANALİZİ ---
 with tab_lig:
-    st.markdown(f"**{secilen_lig_adi} {secilen_sezon_adi}** sezonu puan durumu, Poisson skor tahmini ve maç istatistikleri.")
-
     if not tum_maclar_df.empty:
-        kronolojik = tum_maclar_df.sort_values("tarih")
-        ozet_df_lig = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
-        puan_df = puan_durumu_hesapla(kronolojik, takim_listesi)
-
         with st.expander(f"🏆 {secilen_lig_adi} Puan Durumu & Son 5 Maç Formu", expanded=True):
-            st.dataframe(puan_df, use_container_width=True)
+            st.dataframe(puan_df_genel, use_container_width=True)
 
         st.divider()
         st.subheader("🔮 Maç Sonucu Tahmin Modeli (Poisson Dağılımı)")
@@ -710,13 +909,40 @@ with tab_lig:
                         max_olasilik = p
                         en_olasi_skor = (i, j)
 
-            p1, p2, p3, p4 = st.columns(4)
-            p1.metric(f"{ev_sec} Kazanır", f"%{ev_kazanir * 100:.1f}")
-            p2.metric("Beraberlik", f"%{beraberlik * 100:.1f}")
-            p3.metric(f"{dep_sec} Kazanır", f"%{dep_kazanir * 100:.1f}")
-            p4.metric("En Olası Skor", f"{en_olasi_skor[0]} - {en_olasi_skor[1]} (%{max_olasilik * 100:.1f})")
+            ev_y = round(ev_kazanir * 100, 1)
+            ber_y = round(beraberlik * 100, 1)
+            dep_y = round(dep_kazanir * 100, 1)
 
-            # YENİ: Poisson Skor Olasılık Isı Haritası
+            # Broadcast Olasılık Barı
+            st.markdown(f"""
+            <div class="broadcast-card">
+                <div class="broadcast-teams">
+                    <span style="color:#00D4FF;">{ev_sec} <small style="color:#94A3B8;font-size:0.8rem;">(xG: {beklenen_ev:.2f})</small></span>
+                    <span style="font-family:'JetBrains Mono',monospace; color:#00E676; font-size:1.1rem;">En Olası: {en_olasi_skor[0]} - {en_olasi_skor[1]} (%{max_olasilik*100:.1f})</span>
+                    <span style="color:#FF4B4B;"><small style="color:#94A3B8;font-size:0.8rem;">(xG: {beklenen_dep:.2f})</small> {dep_sec}</span>
+                </div>
+                <div class="prob-bar">
+                    <div class="prob-ev" style="width:{ev_y}%;">{ev_sec[:10]} %{ev_y}</div>
+                    <div class="prob-ber" style="width:{ber_y}%;">X %{ber_y}</div>
+                    <div class="prob-dep" style="width:{dep_y}%;">{dep_sec[:10]} %{dep_y}</div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            # Otomatik Scout Yorumu
+            ev_z = z_df_genel.loc[ev_sec, "Bileşik Z-Score"]
+            dep_z = z_df_genel.loc[dep_sec, "Bileşik Z-Score"]
+            ev_elo = elo_df_genel[elo_df_genel["Takım"] == ev_sec]["Elo Puanı"].iloc[0]
+            dep_elo = elo_df_genel[elo_df_genel["Takım"] == dep_sec]["Elo Puanı"].iloc[0]
+            favori = ev_sec if ev_y >= dep_y else dep_sec
+            st.markdown(f"""
+            <div class="insight-box">
+                <strong>🧠 Otomatik Scout Yorumu:</strong> Model, <strong>{favori}</strong> ekibini favori gösteriyor.
+                <strong>{ev_sec}</strong> lig ortalamasına göre <strong>{ev_z:+.2f}σ</strong> bileşik güç ve <strong>{ev_elo} Elo</strong> ile sahaya çıkarken,
+                <strong>{dep_sec}</strong> <strong>{dep_z:+.2f}σ</strong> bileşik güç ve <strong>{dep_elo} Elo</strong> seviyesinde bulunuyor.
+            </div>
+            """, unsafe_allow_html=True)
+
             fig_p_hm = px.imshow(
                 skor_matrisi,
                 x=[str(j) for j in range(6)],
@@ -726,10 +952,7 @@ with tab_lig:
                 labels=dict(x=f"{dep_sec} Gol", y=f"{ev_sec} Gol", color="Olasılık (%)"),
                 title=f"🔥 {ev_sec} vs {dep_sec} — Skor Olasılık Isı Haritası (%)"
             )
-            fig_p_hm.update_layout(
-                template="plotly_dark", height=380,
-                paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
-            )
+            fig_p_hm.update_layout(template="plotly_dark", height=370, paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG)
             st.plotly_chart(fig_p_hm, use_container_width=True)
         else:
             st.info("Tahmin için iki farklı takım seç.")
@@ -750,7 +973,17 @@ with tab_lig:
         if st.button("📊 Maçı Analiz Et", type="primary"):
             s = sl_df[sl_df["etiket"] == secilen_sl_etiket].iloc[0]
 
-            st.subheader(f"⚔️ {s['ev_sahibi']}  {s['skor']}  {s['deplasman']}")
+            st.markdown(f"""
+            <div class="broadcast-card" style="text-align:center;">
+                <span style="color:#94A3B8; font-size:0.85rem;">{s['tarih']} • {secilen_lig_adi}</span>
+                <div style="font-size:1.6rem; font-weight:700; margin-top:4px;">
+                    <span style="color:#00D4FF;">{s['ev_sahibi']}</span>
+                    <span style="margin:0 16px; font-family:'JetBrains Mono',monospace; color:#FFFFFF;">{s['skor']}</span>
+                    <span style="color:#FF4B4B;">{s['deplasman']}</span>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Toplam Şut", f"{s['ev_sut']} - {s['dep_sut']}")
             k2.metric("İsabetli Şut", f"{s['ev_isabetli']} - {s['dep_isabetli']}")
@@ -762,21 +995,21 @@ with tab_lig:
             dep_degerler = [s["dep_sut"], s["dep_isabetli"], s["dep_korner"], s["dep_faul"], s["dep_sari"], s["dep_kirmizi"]]
 
             fig_plotly = go.Figure()
-            fig_plotly.add_trace(go.Bar(y=etiketler, x=ev_degerler, name=s["ev_sahibi"], orientation="h", marker_color="#00d4ff", text=ev_degerler, textposition="outside"))
-            fig_plotly.add_trace(go.Bar(y=etiketler, x=dep_degerler, name=s["deplasman"], orientation="h", marker_color="#ff4b4b", text=dep_degerler, textposition="outside"))
+            fig_plotly.add_trace(go.Bar(y=etiketler, x=ev_degerler, name=s["ev_sahibi"], orientation="h", marker_color="#00D4FF", text=ev_degerler, textposition="outside"))
+            fig_plotly.add_trace(go.Bar(y=etiketler, x=dep_degerler, name=s["deplasman"], orientation="h", marker_color="#FF4B4B", text=dep_degerler, textposition="outside"))
             fig_plotly.update_layout(
-                barmode="group", template="plotly_dark", height=420,
+                barmode="group", template="plotly_dark", height=400,
                 title=f"{s['ev_sahibi']} {s['skor']} {s['deplasman']} — İnteraktif Maç Raporu",
                 yaxis=dict(autorange="reversed"),
-                paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
+                paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG
             )
             st.plotly_chart(fig_plotly, use_container_width=True)
 
             fig_pdf1, ax = plt.subplots(figsize=(9, 4.5))
-            fig_pdf1.patch.set_facecolor("#0e1117"); ax.set_facecolor("#0e1117")
+            fig_pdf1.patch.set_facecolor(BG_DARK); ax.set_facecolor(BG_DARK)
             y = np.arange(len(etiketler)); h = 0.35
-            b1 = ax.barh(y - h/2, ev_degerler, h, label=s["ev_sahibi"], color="#00d4ff")
-            b2 = ax.barh(y + h/2, dep_degerler, h, label=s["deplasman"], color="#ff4b4b")
+            b1 = ax.barh(y - h/2, ev_degerler, h, label=s["ev_sahibi"], color="#00D4FF")
+            b2 = ax.barh(y + h/2, dep_degerler, h, label=s["deplasman"], color="#FF4B4B")
             ax.set_yticks(y); ax.set_yticklabels(etiketler, color="white", fontsize=10)
             ax.invert_yaxis(); ax.tick_params(axis="x", colors="white")
             for sp in ["top", "right"]: ax.spines[sp].set_visible(False)
@@ -786,7 +1019,7 @@ with tab_lig:
             ax.legend(facecolor="#1e222b", edgecolor="none", labelcolor="white")
             ax.set_title(f"{s['ev_sahibi']} {s['skor']} {s['deplasman']} — Maç Raporu", color="white", fontsize=12, pad=10)
 
-            fig_pdf2 = radar_grafigi_ciz(ozet_df_lig, s["ev_sahibi"], s["deplasman"])
+            fig_pdf2 = radar_grafigi_ciz(ozet_df_genel, s["ev_sahibi"], s["deplasman"])
             tam_pdf = coklu_pdf_yap([fig_pdf1, fig_pdf2])
             plt.close(fig_pdf1); plt.close(fig_pdf2)
 
@@ -800,16 +1033,21 @@ with tab_lig:
 # --- SEKME 2: ELO & RADAR KIYASLAMA ---
 with tab_radar:
     if not tum_maclar_df.empty:
-        kronolojik = tum_maclar_df.sort_values("tarih")
-        elo_df, elo_gecmis = elo_hesapla(kronolojik, takim_listesi)
-        ozet_df = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
-
-        st.subheader(f"📈 {secilen_lig_adi} Dinamik Elo Güç Sıralaması")
-        e_col1, e_col2 = st.columns([1, 1.4])
+        st.subheader(f"📈 {secilen_lig_adi} Dinamik Elo Güç Sıralaması & Sparkline Trendler")
+        e_col1, e_col2 = st.columns([1.15, 1.35])
         with e_col1:
-            st.dataframe(elo_df, use_container_width=True, height=390)
+            st.dataframe(
+                elo_df_genel,
+                use_container_width=True,
+                height=400,
+                column_config={
+                    "Elo Puanı": st.column_config.NumberColumn("Elo Puanı", format="%.1f"),
+                    "Değişim": st.column_config.NumberColumn("Başlangıca Göre", format="%+.1f"),
+                    "Sezon Trendi": st.column_config.LineChartColumn("Sezon Trendi", y_min=1350, y_max=1700),
+                }
+            )
         with e_col2:
-            varsayilan_takimlar = elo_df["Takım"].head(4).tolist()
+            varsayilan_takimlar = elo_df_genel["Takım"].head(4).tolist()
             trend_takimlar = st.multiselect(
                 "Sezon İçi Elo Trendini Karşılaştır (İnteraktif):",
                 takim_listesi,
@@ -818,13 +1056,13 @@ with tab_radar:
             if trend_takimlar:
                 fig_elo = go.Figure()
                 for t in trend_takimlar:
-                    seri = elo_gecmis[t]
+                    seri = elo_gecmis_genel[t]
                     fig_elo.add_trace(go.Scatter(x=list(range(len(seri))), y=seri, mode="lines+markers", name=t, marker=dict(size=4)))
                 fig_elo.update_layout(
-                    template="plotly_dark", height=325,
+                    template="plotly_dark", height=330,
                     xaxis_title="Maç Sayısı", yaxis_title="Elo Puanı",
                     hovermode="x unified",
-                    paper_bgcolor="#0e1117", plot_bgcolor="#161b22",
+                    paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG,
                     margin=dict(l=20, r=20, t=20, b=20)
                 )
                 st.plotly_chart(fig_elo, use_container_width=True)
@@ -840,7 +1078,7 @@ with tab_radar:
         if r_t1 != r_t2:
             g_col, t_col = st.columns([1.2, 1])
             with g_col:
-                radar_fig = radar_grafigi_ciz(ozet_df, r_t1, r_t2)
+                radar_fig = radar_grafigi_ciz(ozet_df_genel, r_t1, r_t2)
                 st.pyplot(radar_fig)
                 st.download_button(
                     label="📄 Radar Kıyaslamasını PDF İndir",
@@ -851,7 +1089,7 @@ with tab_radar:
                 plt.close(radar_fig)
             with t_col:
                 st.markdown("**Maç Başına Ortalama Değerler**")
-                kiyas_df = ozet_df.loc[[r_t1, r_t2]].T.round(2)
+                kiyas_df = ozet_df_genel.loc[[r_t1, r_t2]].T.round(2)
                 st.dataframe(kiyas_df, use_container_width=True)
         else:
             st.info("Kıyaslama için iki farklı takım seç.")
@@ -859,23 +1097,21 @@ with tab_radar:
 # --- SEKME 3: ML KÜMELEME & MONTE CARLO ---
 with tab_ml:
     if not tum_maclar_df.empty:
-        ozet_df = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
-
         st.subheader(f"🧩 {secilen_lig_adi} Oyun Stili Kümeleme (K-Means + PCA — İnteraktif)")
         k_sayisi = st.slider("Küme Sayısı (K):", min_value=2, max_value=5, value=3)
-        kume_df, varyans = kmeans_ve_pca_calistir(ozet_df, k=k_sayisi)
+        kume_df, varyans = kmeans_ve_pca_calistir(ozet_df_genel, k=k_sayisi)
 
         plot_df = kume_df.reset_index().round(2)
         fig_pca = px.scatter(
             plot_df, x="PC1", y="PC2", color="Küme", text="Takım",
             hover_data=["Gol/Maç", "Yenen Gol/Maç", "Şut/Maç", "İsabetli Şut/Maç", "Korner/Maç", "Faul/Maç"],
-            color_discrete_sequence=["#00d4ff", "#ff4b4b", "#00e676", "#ffbe0b", "#c77dff"],
+            color_discrete_sequence=["#00D4FF", "#FF4B4B", "#00E676", "#FFBE0B", "#C77DFF"],
             template="plotly_dark",
             title=f"{secilen_lig_adi} — K-Means (K={k_sayisi}) & PCA Oyun Stili Haritası",
             labels={"PC1": f"PC1 (Varyans: %{varyans[0]*100:.1f})", "PC2": f"PC2 (Varyans: %{varyans[1]*100:.1f})"}
         )
         fig_pca.update_traces(textposition="top center", marker=dict(size=13, line=dict(width=1, color="white")))
-        fig_pca.update_layout(height=500, paper_bgcolor="#0e1117", plot_bgcolor="#161b22")
+        fig_pca.update_layout(height=500, paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG)
         st.plotly_chart(fig_pca, use_container_width=True)
 
         st.markdown("**Küme Bazlı Ortalama İstatistik Profilleri**")
@@ -890,46 +1126,48 @@ with tab_ml:
             with st.spinner(f"{n_sim:,} sezon simüle ediliyor..."):
                 mc_df, mc_mod = monte_carlo_simule_et(tum_maclar_df, takim_listesi, n_sim=n_sim)
             st.caption(f"Simülasyon Modu: **{mc_mod}**")
-            st.dataframe(mc_df, use_container_width=True)
+            st.dataframe(
+                mc_df,
+                use_container_width=True,
+                column_config={
+                    "Şampiyonluk (%)": st.column_config.ProgressColumn("Şampiyonluk (%)", min_value=0, max_value=100, format="%.1f%%"),
+                    "İlk 4 (%)": st.column_config.ProgressColumn("İlk 4 (%)", min_value=0, max_value=100, format="%.1f%%"),
+                    "Küme Düşme (%)": st.column_config.ProgressColumn("Küme Düşme (%)", min_value=0, max_value=100, format="%.1f%%"),
+                }
+            )
 
             c_mc1, c_mc2 = st.columns(2)
             with c_mc1:
                 fig_s = px.bar(mc_df.head(6), x="Takım", y="Şampiyonluk (%)", text="Şampiyonluk (%)", template="plotly_dark", title="🏆 Şampiyonluk Olasılıkları (%)")
-                fig_s.update_traces(marker_color="#00d4ff", textposition="outside")
-                fig_s.update_layout(paper_bgcolor="#0e1117", plot_bgcolor="#161b22", height=350)
+                fig_s.update_traces(marker_color="#00D4FF", textposition="outside")
+                fig_s.update_layout(paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG, height=350)
                 st.plotly_chart(fig_s, use_container_width=True)
             with c_mc2:
                 risk_df = mc_df.sort_values("Küme Düşme (%)", ascending=False).head(6)
                 fig_r = px.bar(risk_df, x="Takım", y="Küme Düşme (%)", text="Küme Düşme (%)", template="plotly_dark", title="⬇️ Küme Düşme Riski (%)")
-                fig_r.update_traces(marker_color="#ff4b4b", textposition="outside")
-                fig_r.update_layout(paper_bgcolor="#0e1117", plot_bgcolor="#161b22", height=350)
+                fig_r.update_traces(marker_color="#FF4B4B", textposition="outside")
+                fig_r.update_layout(paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG, height=350)
                 st.plotly_chart(fig_r, use_container_width=True)
 
 # --- SEKME 4: Z-SCORE & ANOMALİ ANALİZİ ---
 with tab_zscore:
     if not tum_maclar_df.empty:
-        kronolojik = tum_maclar_df.sort_values("tarih")
-        ozet_df = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
-        puan_df = puan_durumu_hesapla(kronolojik, takim_listesi)
-        z_df = zscore_hesapla(ozet_df)
-
-        # 1. Takım Z-Score Profil Kartı
         st.subheader(f"📐 {secilen_lig_adi} Takım Z-Score Profil Kartı (Lig Ortalamasından Sapma)")
         st.caption("Z-Score = (Takım Değeri − Lig Ortalaması) / Standart Sapma. Savunma ve Disiplin ters çevrildiği için pozitif (+σ) her zaman daha iyi performansı gösterir.")
 
         secilen_z_takim = st.selectbox("Profilini İncele:", takim_listesi, index=0, key="z_takim_sec")
         metrik_kolonlari = ["Hücum (Gol)", "Savunma", "Şut Hacmi", "Şut İsabeti", "Baskı (Korner)", "Disiplin"]
-        takim_z = z_df.loc[secilen_z_takim, metrik_kolonlari]
-        bilesik_z = float(z_df.loc[secilen_z_takim, "Bileşik Z-Score"])
+        takim_z = z_df_genel.loc[secilen_z_takim, metrik_kolonlari]
+        bilesik_z = float(z_df_genel.loc[secilen_z_takim, "Bileşik Z-Score"])
 
         zc1, zc2, zc3 = st.columns(3)
         en_guclu = takim_z.idxmax()
         en_zayif = takim_z.idxmin()
         zc1.metric("Bileşik Güç Z-Score", f"{bilesik_z:+.2f} σ")
-        zc2.metric("En Güçlü Yön", f"{en_guclu} ({takim_z[en_guclu]:+.2f} σ)")
-        zc3.metric("En Zayıf Yön", f"{en_zayif} ({takim_z[en_zayif]:+.2f} σ)")
+        zc2.metric("En Güçlü Yön", f"{en_guclu}", f"{takim_z[en_guclu]:+.2f} σ")
+        zc3.metric("En Zayıf Yön", f"{en_zayif}", f"{takim_z[en_zayif]:+.2f} σ")
 
-        renk_listesi = ["#00e676" if v >= 0 else "#ff4b4b" for v in takim_z.values]
+        renk_listesi = ["#00E676" if v >= 0 else "#FF4B4B" for v in takim_z.values]
         fig_z_bar = go.Figure(go.Bar(
             x=takim_z.values,
             y=metrik_kolonlari,
@@ -939,22 +1177,21 @@ with tab_zscore:
             textposition="outside"
         ))
         fig_z_bar.add_vline(x=0, line_color="white", line_width=1.2)
-        fig_z_bar.add_vline(x=1, line_color="#00e676", line_dash="dash", line_width=0.8)
-        fig_z_bar.add_vline(x=-1, line_color="#ff4b4b", line_dash="dash", line_width=0.8)
+        fig_z_bar.add_vline(x=1, line_color="#00E676", line_dash="dash", line_width=0.8)
+        fig_z_bar.add_vline(x=-1, line_color="#FF4B4B", line_dash="dash", line_width=0.8)
         fig_z_bar.update_layout(
             template="plotly_dark", height=380,
             title=f"{secilen_z_takim} — Lig Ortalamasına Göre Z-Score Dağılımı",
             xaxis_title="Standart Sapma (σ)",
             yaxis=dict(autorange="reversed"),
-            paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
+            paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG
         )
         st.plotly_chart(fig_z_bar, use_container_width=True)
 
         st.divider()
 
-        # YENİ: Lig Geneli Z-Score Performans Isı Haritası
         st.subheader(f"🔥 {secilen_lig_adi} Lig Geneli Z-Score Isı Haritası")
-        z_sirali = z_df.sort_values("Bileşik Z-Score", ascending=False)[metrik_kolonlari].round(2)
+        z_sirali = z_df_genel.sort_values("Bileşik Z-Score", ascending=False)[metrik_kolonlari].round(2)
         fig_z_hm = px.imshow(
             z_sirali,
             text_auto=True,
@@ -966,18 +1203,17 @@ with tab_zscore:
         )
         fig_z_hm.update_layout(
             template="plotly_dark", height=max(480, len(z_sirali) * 28),
-            paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
+            paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG
         )
         st.plotly_chart(fig_z_hm, use_container_width=True)
 
         st.divider()
 
-        # 2. Bileşik Z-Score Güç Endeksi vs. Puan Sıralaması
         st.subheader("⚖️ Bileşik Z-Score Güç Endeksi vs. Gerçek Puan Sıralaması")
-        z_sira_df = z_df[["Bileşik Z-Score"]].sort_values("Bileşik Z-Score", ascending=False).reset_index()
+        z_sira_df = z_df_genel[["Bileşik Z-Score"]].sort_values("Bileşik Z-Score", ascending=False).reset_index()
         z_sira_df["Z-Score Sırası"] = z_sira_df.index + 1
 
-        puan_sira_df = puan_df[["Takım", "Puan"]].copy()
+        puan_sira_df = puan_df_genel[["Takım", "Puan"]].copy()
         puan_sira_df["Puan Sırası"] = puan_sira_df.index
 
         kiyas_z = pd.merge(puan_sira_df, z_sira_df, on="Takım")
@@ -997,21 +1233,20 @@ with tab_zscore:
             fig_z_sc = px.scatter(
                 kiyas_z, x="Bileşik Z-Score", y="Puan", text="Takım", color="Durum",
                 color_discrete_map={
-                    "🔥 Overperforming": "#00e676",
-                    "❄️ Şanssız / Underperforming": "#ff4b4b",
-                    "⚖️ Dengeli": "#00d4ff"
+                    "🔥 Overperforming": "#00E676",
+                    "❄️ Şanssız / Underperforming": "#FF4B4B",
+                    "⚖️ Dengeli": "#00D4FF"
                 },
                 template="plotly_dark",
                 title="İstatistiksel Güç (Z-Score) vs. Gerçek Puan"
             )
             fig_z_sc.update_traces(textposition="top center", marker=dict(size=12, line=dict(width=1, color="white")))
             fig_z_sc.add_vline(x=0, line_color="#555", line_dash="dash")
-            fig_z_sc.update_layout(height=400, paper_bgcolor="#0e1117", plot_bgcolor="#161b22")
+            fig_z_sc.update_layout(height=400, paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG)
             st.plotly_chart(fig_z_sc, use_container_width=True)
 
         st.divider()
 
-        # 3. Aykırı Maç Tespiti (Outlier / Anomaly Detection)
         st.subheader("🚨 Aykırı Maç Tespiti (Outlier / Anomaly Detection)")
         z_esik = st.slider("Anomali Eşiği (|Z-Score| ≥):", min_value=1.5, max_value=3.0, value=2.0, step=0.1)
         aykiri_df = aykiri_maclari_bul(tum_maclar_df, esik=z_esik)
@@ -1075,8 +1310,12 @@ with tab_euro:
 
         with sub_pres:
             rota_metni = " ➔ ".join(detay["onerilen_hucum_rotasi"])
-            st.success(f"**Önerilen Minimum Riskli Hücum Rotası:** {rota_metni}")
-            st.info(f"Bu koridordaki toplam rakip pres riski: **{detay['toplam_pres_riski']} pres**")
+            st.markdown(f"""
+            <div class="insight-box">
+                <strong>🎯 Önerilen Minimum Riskli Hücum Rotası:</strong> {rota_metni}<br>
+                Bu koridordaki toplam rakip pres riski: <strong>{detay['toplam_pres_riski']} pres</strong>
+            </div>
+            """, unsafe_allow_html=True)
             st.pyplot(fig_pres)
 
             st.divider()
@@ -1085,14 +1324,14 @@ with tab_euro:
             with o_col1:
                 pres_df = pd.DataFrame(list(detay["pres_liderleri"].items()), columns=["Oyuncu", "Pres"])
                 fig_op = px.bar(pres_df, x="Pres", y="Oyuncu", orientation="h", template="plotly_dark", title="🔥 En Çok Pres Yapan 5 Oyuncu")
-                fig_op.update_traces(marker_color="#ff4b4b")
-                fig_op.update_layout(yaxis=dict(autorange="reversed"), paper_bgcolor="#0e1117", plot_bgcolor="#161b22", height=300)
+                fig_op.update_traces(marker_color="#FF4B4B")
+                fig_op.update_layout(yaxis=dict(autorange="reversed"), paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG, height=300)
                 st.plotly_chart(fig_op, use_container_width=True)
             with o_col2:
                 pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
                 fig_opas = px.bar(pas_df, x="Pas", y="Oyuncu", orientation="h", template="plotly_dark", title="🎯 En Çok Pas Yapan 5 Oyuncu")
-                fig_opas.update_traces(marker_color="#00d4ff")
-                fig_opas.update_layout(yaxis=dict(autorange="reversed"), paper_bgcolor="#0e1117", plot_bgcolor="#161b22", height=300)
+                fig_opas.update_traces(marker_color="#00D4FF")
+                fig_opas.update_layout(yaxis=dict(autorange="reversed"), paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG, height=300)
                 st.plotly_chart(fig_opas, use_container_width=True)
 
         with sub_pas:
