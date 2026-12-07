@@ -102,6 +102,34 @@ def lig_maclari_getir(lig_kodu: str, sezon_kodu: str):
 
     return {"maclar": maclar}
 
+def puan_durumu_hesapla(kronolojik_df: pd.DataFrame, takim_listesi: list):
+    tablo = {t: {"O": 0, "G": 0, "B": 0, "M": 0, "AG": 0, "YG": 0, "P": 0, "Form": []} for t in takim_listesi}
+    for _, r in kronolojik_df.iterrows():
+        ev, dep, eg, dg = r["ev_sahibi"], r["deplasman"], r["ev_gol"], r["dep_gol"]
+        tablo[ev]["O"] += 1; tablo[dep]["O"] += 1
+        tablo[ev]["AG"] += eg; tablo[ev]["YG"] += dg
+        tablo[dep]["AG"] += dg; tablo[dep]["YG"] += eg
+
+        if eg > dg:
+            tablo[ev]["G"] += 1; tablo[ev]["P"] += 3; tablo[ev]["Form"].append("🟢")
+            tablo[dep]["M"] += 1; tablo[dep]["Form"].append("🔴")
+        elif eg < dg:
+            tablo[dep]["G"] += 1; tablo[dep]["P"] += 3; tablo[dep]["Form"].append("🟢")
+            tablo[ev]["M"] += 1; tablo[ev]["Form"].append("🔴")
+        else:
+            tablo[ev]["B"] += 1; tablo[ev]["P"] += 1; tablo[ev]["Form"].append("🟡")
+            tablo[dep]["B"] += 1; tablo[dep]["P"] += 1; tablo[dep]["Form"].append("🟡")
+
+    puan_listesi = [
+        {"Takım": t, "O": v["O"], "G": v["G"], "B": v["B"], "M": v["M"],
+         "AG": v["AG"], "YG": v["YG"], "Av": v["AG"] - v["YG"],
+         "Puan": v["P"], "Son 5": " ".join(v["Form"][-5:])}
+        for t, v in tablo.items()
+    ]
+    puan_df = pd.DataFrame(puan_listesi).sort_values(["Puan", "Av", "AG"], ascending=False).reset_index(drop=True)
+    puan_df.index = puan_df.index + 1
+    return puan_df
+
 def elo_hesapla(kronolojik_df: pd.DataFrame, takim_listesi: list):
     elo = {t: 1500.0 for t in takim_listesi}
     gecmis = {t: [1500.0] for t in takim_listesi}
@@ -147,6 +175,61 @@ def takim_istatistik_ozeti(df: pd.DataFrame, takim_listesi: list):
             "Faul/Maç": (ev["ev_faul"].sum() + dep["dep_faul"].sum()) / o,
         })
     return pd.DataFrame(satirlar).set_index("Takım")
+
+def zscore_hesapla(ozet_df: pd.DataFrame):
+    metrik_haritasi = [
+        ("Gol/Maç", "Hücum (Gol)", False),
+        ("Yenen Gol/Maç", "Savunma", True),
+        ("Şut/Maç", "Şut Hacmi", False),
+        ("İsabetli Şut/Maç", "Şut İsabeti", False),
+        ("Korner/Maç", "Baskı (Korner)", False),
+        ("Faul/Maç", "Disiplin", True),
+    ]
+    z_df = pd.DataFrame(index=ozet_df.index)
+    for col, yeni_ad, ters in metrik_haritasi:
+        ort = ozet_df[col].mean()
+        std = ozet_df[col].std(ddof=0)
+        z = (ozet_df[col] - ort) / std if std > 0 else 0.0
+        z_df[yeni_ad] = -z if ters else z
+
+    z_df["Bileşik Z-Score"] = z_df.mean(axis=1)
+    return z_df
+
+def aykiri_maclari_bul(tum_maclar_df: pd.DataFrame, esik: float = 2.0):
+    df = tum_maclar_df.copy()
+    df["Toplam Gol"] = df["ev_gol"] + df["dep_gol"]
+    df["Skor Farkı"] = (df["ev_gol"] - df["dep_gol"]).abs()
+    df["Toplam Şut"] = df["ev_sut"] + df["dep_sut"]
+    df["Toplam Faul"] = df["ev_faul"] + df["dep_faul"]
+    df["Toplam Kart"] = df["ev_sari"] + df["dep_sari"] + df["ev_kirmizi"] + df["dep_kirmizi"]
+
+    metrikler = ["Toplam Gol", "Skor Farkı", "Toplam Şut", "Toplam Faul", "Toplam Kart"]
+    for m in metrikler:
+        std = df[m].std(ddof=0)
+        df[f"z_{m}"] = (df[m] - df[m].mean()) / std if std > 0 else 0.0
+
+    satirlar = []
+    for _, r in df.iterrows():
+        tetikleyenler = []
+        max_abs_z = 0.0
+        for m in metrikler:
+            z_val = float(r[f"z_{m}"])
+            if abs(z_val) >= esik:
+                isaret = "+" if z_val > 0 else ""
+                tetikleyenler.append(f"{m}: {int(r[m])} ({isaret}{z_val:.2f}σ)")
+                if abs(z_val) > max_abs_z:
+                    max_abs_z = abs(z_val)
+        if tetikleyenler:
+            satirlar.append({
+                "Tarih": r["tarih"],
+                "Maç": f"{r['ev_sahibi']} {r['skor']} {r['deplasman']}",
+                "Maks |Z|": round(max_abs_z, 2),
+                "Aykırı Metrikler": " | ".join(tetikleyenler),
+            })
+
+    if not satirlar:
+        return pd.DataFrame(columns=["Tarih", "Maç", "Maks |Z|", "Aykırı Metrikler"])
+    return pd.DataFrame(satirlar).sort_values("Maks |Z|", ascending=False).reset_index(drop=True)
 
 def radar_grafigi_ciz(ozet_df: pd.DataFrame, t1: str, t2: str):
     metrikler = [
@@ -538,10 +621,11 @@ with st.sidebar:
 # ==========================================
 # ARAYÜZ SEKMELERİ
 # ==========================================
-tab_lig, tab_radar, tab_ml, tab_euro = st.tabs([
+tab_lig, tab_radar, tab_ml, tab_zscore, tab_euro = st.tabs([
     f"{secilen_lig_adi} (Puan, Tahmin & Maç)",
     "📈 Elo & Radar Kıyaslama",
     "🤖 ML Kümeleme & Monte Carlo",
+    "📊 Z-Score & Anomali",
     "🇪🇺 Euro 2024 (Saha, Pas Ağı & xG)"
 ])
 
@@ -563,33 +647,9 @@ with tab_lig:
     if not tum_maclar_df.empty:
         kronolojik = tum_maclar_df.sort_values("tarih")
         ozet_df_lig = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
+        puan_df = puan_durumu_hesapla(kronolojik, takim_listesi)
 
         with st.expander(f"🏆 {secilen_lig_adi} Puan Durumu & Son 5 Maç Formu", expanded=True):
-            tablo = {t: {"O": 0, "G": 0, "B": 0, "M": 0, "AG": 0, "YG": 0, "P": 0, "Form": []} for t in takim_listesi}
-            for _, r in kronolojik.iterrows():
-                ev, dep, eg, dg = r["ev_sahibi"], r["deplasman"], r["ev_gol"], r["dep_gol"]
-                tablo[ev]["O"] += 1; tablo[dep]["O"] += 1
-                tablo[ev]["AG"] += eg; tablo[ev]["YG"] += dg
-                tablo[dep]["AG"] += dg; tablo[dep]["YG"] += eg
-
-                if eg > dg:
-                    tablo[ev]["G"] += 1; tablo[ev]["P"] += 3; tablo[ev]["Form"].append("🟢")
-                    tablo[dep]["M"] += 1; tablo[dep]["Form"].append("🔴")
-                elif eg < dg:
-                    tablo[dep]["G"] += 1; tablo[dep]["P"] += 3; tablo[dep]["Form"].append("🟢")
-                    tablo[ev]["M"] += 1; tablo[ev]["Form"].append("🔴")
-                else:
-                    tablo[ev]["B"] += 1; tablo[ev]["P"] += 1; tablo[ev]["Form"].append("🟡")
-                    tablo[dep]["B"] += 1; tablo[dep]["P"] += 1; tablo[dep]["Form"].append("🟡")
-
-            puan_listesi = [
-                {"Takım": t, "O": v["O"], "G": v["G"], "B": v["B"], "M": v["M"],
-                 "AG": v["AG"], "YG": v["YG"], "Av": v["AG"] - v["YG"],
-                 "Puan": v["P"], "Son 5": " ".join(v["Form"][-5:])}
-                for t, v in tablo.items()
-            ]
-            puan_df = pd.DataFrame(puan_listesi).sort_values(["Puan", "Av", "AG"], ascending=False).reset_index(drop=True)
-            puan_df.index = puan_df.index + 1
             st.dataframe(puan_df, use_container_width=True)
 
         st.divider()
@@ -661,7 +721,6 @@ with tab_lig:
             ev_degerler = [s["ev_sut"], s["ev_isabetli"], s["ev_korner"], s["ev_faul"], s["ev_sari"], s["ev_kirmizi"]]
             dep_degerler = [s["dep_sut"], s["dep_isabetli"], s["dep_korner"], s["dep_faul"], s["dep_sari"], s["dep_kirmizi"]]
 
-            # İnteraktif Plotly Maç Grafiği
             fig_plotly = go.Figure()
             fig_plotly.add_trace(go.Bar(y=etiketler, x=ev_degerler, name=s["ev_sahibi"], orientation="h", marker_color="#00d4ff", text=ev_degerler, textposition="outside"))
             fig_plotly.add_trace(go.Bar(y=etiketler, x=dep_degerler, name=s["deplasman"], orientation="h", marker_color="#ff4b4b", text=dep_degerler, textposition="outside"))
@@ -673,7 +732,6 @@ with tab_lig:
             )
             st.plotly_chart(fig_plotly, use_container_width=True)
 
-            # 2 Sayfalık PDF Raporu (Sayfa 1: Maç İstatistikleri, Sayfa 2: Radar Kıyaslama)
             fig_pdf1, ax = plt.subplots(figsize=(9, 4.5))
             fig_pdf1.patch.set_facecolor("#0e1117"); ax.set_facecolor("#0e1117")
             y = np.arange(len(etiketler)); h = 0.35
@@ -807,7 +865,100 @@ with tab_ml:
                 fig_r.update_layout(paper_bgcolor="#0e1117", plot_bgcolor="#161b22", height=350)
                 st.plotly_chart(fig_r, use_container_width=True)
 
-# --- SEKME 4: EURO 2024 ---
+# --- SEKME 4: Z-SCORE & ANOMALİ ANALİZİ ---
+with tab_zscore:
+    if not tum_maclar_df.empty:
+        kronolojik = tum_maclar_df.sort_values("tarih")
+        ozet_df = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
+        puan_df = puan_durumu_hesapla(kronolojik, takim_listesi)
+        z_df = zscore_hesapla(ozet_df)
+
+        # 1. Takım Z-Score Profil Kartı
+        st.subheader(f"📐 {secilen_lig_adi} Takım Z-Score Profil Kartı (Lig Ortalamasından Sapma)")
+        st.caption("Z-Score = (Takım Değeri − Lig Ortalaması) / Standart Sapma. Savunma ve Disiplin ters çevrildiği için pozitif (+σ) her zaman daha iyi performansı gösterir.")
+
+        secilen_z_takim = st.selectbox("Profilini İncele:", takim_listesi, index=0, key="z_takim_sec")
+        metrik_kolonlari = ["Hücum (Gol)", "Savunma", "Şut Hacmi", "Şut İsabeti", "Baskı (Korner)", "Disiplin"]
+        takim_z = z_df.loc[secilen_z_takim, metrik_kolonlari]
+        bilesik_z = float(z_df.loc[secilen_z_takim, "Bileşik Z-Score"])
+
+        zc1, zc2, zc3 = st.columns(3)
+        en_guclu = takim_z.idxmax()
+        en_zayif = takim_z.idxmin()
+        zc1.metric("Bileşik Güç Z-Score", f"{bilesik_z:+.2f} σ")
+        zc2.metric("En Güçlü Yön", f"{en_guclu} ({takim_z[en_guclu]:+.2f} σ)")
+        zc3.metric("En Zayıf Yön", f"{en_zayif} ({takim_z[en_zayif]:+.2f} σ)")
+
+        renk_listesi = ["#00e676" if v >= 0 else "#ff4b4b" for v in takim_z.values]
+        fig_z_bar = go.Figure(go.Bar(
+            x=takim_z.values,
+            y=metrik_kolonlari,
+            orientation="h",
+            marker_color=renk_listesi,
+            text=[f"{v:+.2f}σ" for v in takim_z.values],
+            textposition="outside"
+        ))
+        fig_z_bar.add_vline(x=0, line_color="white", line_width=1.2)
+        fig_z_bar.add_vline(x=1, line_color="#00e676", line_dash="dash", line_width=0.8)
+        fig_z_bar.add_vline(x=-1, line_color="#ff4b4b", line_dash="dash", line_width=0.8)
+        fig_z_bar.update_layout(
+            template="plotly_dark", height=380,
+            title=f"{secilen_z_takim} — Lig Ortalamasına Göre Z-Score Dağılımı",
+            xaxis_title="Standart Sapma (σ)",
+            yaxis=dict(autorange="reversed"),
+            paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
+        )
+        st.plotly_chart(fig_z_bar, use_container_width=True)
+
+        st.divider()
+
+        # 2. Bileşik Z-Score Güç Endeksi vs. Puan Sıralaması
+        st.subheader("⚖️ Bileşik Z-Score Güç Endeksi vs. Gerçek Puan Sıralaması")
+        z_sira_df = z_df[["Bileşik Z-Score"]].sort_values("Bileşik Z-Score", ascending=False).reset_index()
+        z_sira_df["Z-Score Sırası"] = z_sira_df.index + 1
+
+        puan_sira_df = puan_df[["Takım", "Puan"]].copy()
+        puan_sira_df["Puan Sırası"] = puan_sira_df.index
+
+        kiyas_z = pd.merge(puan_sira_df, z_sira_df, on="Takım")
+        kiyas_z["Bileşik Z-Score"] = kiyas_z["Bileşik Z-Score"].round(2)
+        kiyas_z["Sıra Farkı"] = kiyas_z["Z-Score Sırası"] - kiyas_z["Puan Sırası"]
+        kiyas_z["Durum"] = kiyas_z["Sıra Farkı"].apply(
+            lambda f: "🔥 Overperforming" if f >= 3 else ("❄️ Şanssız / Underperforming" if f <= -3 else "⚖️ Dengeli")
+        )
+
+        zk1, zk2 = st.columns([1.1, 1.3])
+        with zk1:
+            st.dataframe(
+                kiyas_z[["Takım", "Puan", "Puan Sırası", "Bileşik Z-Score", "Z-Score Sırası", "Durum"]],
+                use_container_width=True, height=400, hide_index=True
+            )
+        with zk2:
+            fig_z_sc = px.scatter(
+                kiyas_z, x="Bileşik Z-Score", y="Puan", text="Takım", color="Durum",
+                color_discrete_map={
+                    "🔥 Overperforming": "#00e676",
+                    "❄️ Şanssız / Underperforming": "#ff4b4b",
+                    "⚖️ Dengeli": "#00d4ff"
+                },
+                template="plotly_dark",
+                title="İstatistiksel Güç (Z-Score) vs. Gerçek Puan"
+            )
+            fig_z_sc.update_traces(textposition="top center", marker=dict(size=12, line=dict(width=1, color="white")))
+            fig_z_sc.add_vline(x=0, line_color="#555", line_dash="dash")
+            fig_z_sc.update_layout(height=400, paper_bgcolor="#0e1117", plot_bgcolor="#161b22")
+            st.plotly_chart(fig_z_sc, use_container_width=True)
+
+        st.divider()
+
+        # 3. Aykırı Maç Tespiti (Outlier / Anomaly Detection)
+        st.subheader("🚨 Aykırı Maç Tespiti (Outlier / Anomaly Detection)")
+        z_esik = st.slider("Anomali Eşiği (|Z-Score| ≥):", min_value=1.5, max_value=3.0, value=2.0, step=0.1)
+        aykiri_df = aykiri_maclari_bul(tum_maclar_df, esik=z_esik)
+        st.caption(f"Toplam **{len(aykiri_df)}** adet istatistiksel olarak sıra dışı maç tespit edildi (|Z| ≥ {z_esik:.1f}σ).")
+        st.dataframe(aykiri_df, use_container_width=True, hide_index=True)
+
+# --- SEKME 5: EURO 2024 ---
 with tab_euro:
     st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru, pas ağı, xG şut haritası ve **3 sayfalık Tam Scout PDF Raporu**.")
 
