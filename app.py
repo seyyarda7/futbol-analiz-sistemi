@@ -496,6 +496,13 @@ def euro2024_mac_detay_analiz(match_id: int, rakip_takim: str):
             "sonuc": str(s_row.get("shot_outcome", ""))
         })
 
+    # Saha İçi Aksiyon Isı Haritası Verisi (Tüm Oyuncular)
+    aksiyon_ev = t_ev.dropna(subset=["location", "player"])
+    aksiyon_listesi = [
+        {"oyuncu": str(r["player"]), "x": float(r["location"][0]), "y": float(r["location"][1])}
+        for _, r in aksiyon_ev.iterrows()
+    ]
+
     return {
         "toplam_pres_riski": toplam_risk,
         "onerilen_hucum_rotasi": rota_bolgeleri,
@@ -506,6 +513,7 @@ def euro2024_mac_detay_analiz(match_id: int, rakip_takim: str):
         "oyuncu_konum": oyuncu_konum.to_dict("records"),
         "baglantilar": baglantilar.to_dict("records"),
         "sutlar": sut_listesi,
+        "aksiyonlar": aksiyon_listesi,
     }
 
 # ==========================================
@@ -606,6 +614,20 @@ def euro_sut_fig_olustur(detay, aktif_takim, rakip_adi):
     ax_s.set_title(f"{aktif_takim} vs {rakip_adi} — xG Şut Haritası (Toplam xG: {toplam_xg:.2f})", color="white", fontsize=12, pad=12)
     return fig_s, toplam_sut, toplam_gol, toplam_xg
 
+def euro_isi_haritasi_olustur(aksiyon_df, baslik):
+    pitch_h = Pitch(pitch_type='statsbomb', pitch_color='#0e1117', line_color='#c7d5cc', line_zorder=2)
+    fig_h, ax_h = pitch_h.draw(figsize=(10, 6))
+    fig_h.patch.set_facecolor('#0e1117')
+
+    bin_stat = pitch_h.bin_statistic(aksiyon_df["x"], aksiyon_df["y"], statistic="count", bins=(12, 8))
+    hm = pitch_h.heatmap(bin_stat, ax=ax_h, cmap="hot", edgecolors="#22312b", alpha=0.85, zorder=1)
+    cbar = fig_h.colorbar(hm, ax=ax_h, shrink=0.75, pad=0.02)
+    cbar.ax.yaxis.set_tick_params(color="white")
+    plt.setp(plt.getp(cbar.ax.axes, "yticklabels"), color="white")
+    cbar.set_label("Aksiyon Yoğunluğu", color="white")
+    ax_h.set_title(baslik, color="white", fontsize=12, pad=12)
+    return fig_h
+
 # ==========================================
 # SOL MENÜ (LİG & SEZON SEÇİMİ)
 # ==========================================
@@ -626,7 +648,7 @@ tab_lig, tab_radar, tab_ml, tab_zscore, tab_euro = st.tabs([
     "📈 Elo & Radar Kıyaslama",
     "🤖 ML Kümeleme & Monte Carlo",
     "📊 Z-Score & Anomali",
-    "🇪🇺 Euro 2024 (Saha, Pas Ağı & xG)"
+    "🇪🇺 Euro 2024 (Saha, Pas Ağı & Isı)"
 ])
 
 with st.spinner(f"{secilen_lig_adi} ({secilen_sezon_adi}) verileri yükleniyor..."):
@@ -676,9 +698,11 @@ with tab_lig:
 
             ev_kazanir, beraberlik, dep_kazanir = 0.0, 0.0, 0.0
             en_olasi_skor, max_olasilik = (0, 0), 0.0
+            skor_matrisi = np.zeros((6, 6))
             for i in range(6):
                 for j in range(6):
                     p = poisson_olasilik(i, beklenen_ev) * poisson_olasilik(j, beklenen_dep)
+                    skor_matrisi[i, j] = round(p * 100, 1)
                     if i > j: ev_kazanir += p
                     elif i == j: beraberlik += p
                     else: dep_kazanir += p
@@ -691,6 +715,22 @@ with tab_lig:
             p2.metric("Beraberlik", f"%{beraberlik * 100:.1f}")
             p3.metric(f"{dep_sec} Kazanır", f"%{dep_kazanir * 100:.1f}")
             p4.metric("En Olası Skor", f"{en_olasi_skor[0]} - {en_olasi_skor[1]} (%{max_olasilik * 100:.1f})")
+
+            # YENİ: Poisson Skor Olasılık Isı Haritası
+            fig_p_hm = px.imshow(
+                skor_matrisi,
+                x=[str(j) for j in range(6)],
+                y=[str(i) for i in range(6)],
+                text_auto=True,
+                color_continuous_scale="YlOrRd",
+                labels=dict(x=f"{dep_sec} Gol", y=f"{ev_sec} Gol", color="Olasılık (%)"),
+                title=f"🔥 {ev_sec} vs {dep_sec} — Skor Olasılık Isı Haritası (%)"
+            )
+            fig_p_hm.update_layout(
+                template="plotly_dark", height=380,
+                paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
+            )
+            st.plotly_chart(fig_p_hm, use_container_width=True)
         else:
             st.info("Tahmin için iki farklı takım seç.")
 
@@ -912,6 +952,26 @@ with tab_zscore:
 
         st.divider()
 
+        # YENİ: Lig Geneli Z-Score Performans Isı Haritası
+        st.subheader(f"🔥 {secilen_lig_adi} Lig Geneli Z-Score Isı Haritası")
+        z_sirali = z_df.sort_values("Bileşik Z-Score", ascending=False)[metrik_kolonlari].round(2)
+        fig_z_hm = px.imshow(
+            z_sirali,
+            text_auto=True,
+            color_continuous_scale="RdYlGn",
+            zmin=-2.2, zmax=2.2,
+            aspect="auto",
+            labels=dict(x="Metrik", y="Takım", color="Z-Score (σ)"),
+            title="Tüm Takımların Lig Ortalamasına Göre Performans Isı Haritası"
+        )
+        fig_z_hm.update_layout(
+            template="plotly_dark", height=max(480, len(z_sirali) * 28),
+            paper_bgcolor="#0e1117", plot_bgcolor="#161b22"
+        )
+        st.plotly_chart(fig_z_hm, use_container_width=True)
+
+        st.divider()
+
         # 2. Bileşik Z-Score Güç Endeksi vs. Puan Sıralaması
         st.subheader("⚖️ Bileşik Z-Score Güç Endeksi vs. Gerçek Puan Sıralaması")
         z_sira_df = z_df[["Bileşik Z-Score"]].sort_values("Bileşik Z-Score", ascending=False).reset_index()
@@ -960,7 +1020,7 @@ with tab_zscore:
 
 # --- SEKME 5: EURO 2024 ---
 with tab_euro:
-    st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru, pas ağı, xG şut haritası ve **3 sayfalık Tam Scout PDF Raporu**.")
+    st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru, pas ağı, xG şut haritası, **aksiyon ısı haritası** ve **3 sayfalık Tam Scout PDF Raporu**.")
 
     takimlar = ["Austria", "Turkey", "Spain", "Germany", "France", "England", "Netherlands", "Portugal"]
     secilen_takim = st.selectbox("Takip Edilecek Rakip Takım:", takimlar)
@@ -990,7 +1050,7 @@ with tab_euro:
         secilen_mac_etiketi = st.selectbox("🎯 Analiz etmek istediğin maçı seç:", df["mac_etiketi"].tolist(), index=len(df) - 1)
         secilen_mac = df[df["mac_etiketi"] == secilen_mac_etiketi].iloc[0]
 
-        with st.spinner(f"{secilen_mac['rakip']} maçı için saha, pas ağı ve xG verileri hesaplanıyor..."):
+        with st.spinner(f"{secilen_mac['rakip']} maçı için saha, pas ağı, xG ve ısı haritası hesaplanıyor..."):
             detay = euro2024_mac_detay_analiz(int(secilen_mac["match_id"]), aktif_takim)
 
         fig_pres = euro_pres_fig_olustur(detay, aktif_takim, secilen_mac["rakip"])
@@ -1006,10 +1066,11 @@ with tab_euro:
             type="primary"
         )
 
-        sub_pres, sub_pas, sub_sut = st.tabs([
+        sub_pres, sub_pas, sub_sut, sub_isi = st.tabs([
             "🛡️ Pres & Optimum Rota",
             "🕸️ Pas Ağı (Pass Network)",
-            "🎯 xG Şut Haritası (Shot Map)"
+            "🎯 xG Şut Haritası (Shot Map)",
+            "🔥 Saha Isı Haritası (Heatmap)"
         ])
 
         with sub_pres:
@@ -1053,6 +1114,30 @@ with tab_euro:
                 st.pyplot(fig_sut)
             else:
                 st.warning("Bu maç için şut verisi bulunamadı.")
+
+        with sub_isi:
+            aksiyon_df = pd.DataFrame(detay["aksiyonlar"])
+            if not aksiyon_df.empty:
+                oyuncu_listesi = ["Tüm Takım"] + sorted(aksiyon_df["oyuncu"].unique().tolist())
+                secilen_oyuncu = st.selectbox("🔥 Isı Haritası İçin Oyuncu veya Takım Seç:", oyuncu_listesi)
+                if secilen_oyuncu == "Tüm Takım":
+                    filtre_aksiyon = aksiyon_df
+                    baslik = f"{aktif_takim} vs {secilen_mac['rakip']} — Takım Aksiyon Isı Haritası"
+                else:
+                    filtre_aksiyon = aksiyon_df[aksiyon_df["oyuncu"] == secilen_oyuncu]
+                    baslik = f"{secilen_oyuncu} ({aktif_takim}) — Saha Aksiyon Isı Haritası"
+
+                fig_hm = euro_isi_haritasi_olustur(filtre_aksiyon, baslik)
+                st.pyplot(fig_hm)
+                st.download_button(
+                    label="📄 Isı Haritasını PDF İndir",
+                    data=grafigi_pdf_yap(fig_hm),
+                    file_name=f"isi_haritasi_{secilen_oyuncu.replace(' ', '_')}.pdf",
+                    mime="application/pdf"
+                )
+                plt.close(fig_hm)
+            else:
+                st.warning("Bu maç için aksiyon verisi bulunamadı.")
 
         plt.close(fig_pres)
         if fig_pas_pdf is not None: plt.close(fig_pas_pdf)
