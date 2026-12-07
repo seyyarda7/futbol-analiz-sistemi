@@ -190,12 +190,10 @@ def kmeans_ve_pca_calistir(ozet_df: pd.DataFrame, k: int = 3):
     std = np.where(X.std(axis=0) == 0, 1.0, X.std(axis=0))
     X_std = (X - X.mean(axis=0)) / std
 
-    # PCA (SVD ile 2 boyut)
     _, S, Vt = np.linalg.svd(X_std, full_matrices=False)
     pca_2d = X_std @ Vt[:2].T
     varyans_orani = (S ** 2) / np.sum(S ** 2)
 
-    # K-Means (NumPy)
     rng = np.random.default_rng(42)
     merkezler = X_std[rng.choice(len(X_std), size=k, replace=False)]
     etiketler = np.zeros(len(X_std), dtype=int)
@@ -236,7 +234,6 @@ def monte_carlo_simule_et(tum_maclar_df: pd.DataFrame, takim_listesi: list, n_si
     tum_fikstur = [(e, d) for e in takim_listesi for d in takim_listesi if e != d]
     kalan_maclar = [m for m in tum_fikstur if m not in oynanan]
 
-    # Sezon bitmişse mevcut güçlerle sıfırdan tam sezon simüle et
     if len(kalan_maclar) == 0:
         mod = "Tam Sezon (Mevcut Güçlerle Yeniden Simülasyon)"
         simulasyon_maclari = tum_fikstur
@@ -276,7 +273,6 @@ def monte_carlo_simule_et(tum_maclar_df: pd.DataFrame, takim_listesi: list, n_si
         averajlar[:, ei] += eg - dg
         averajlar[:, di] += dg - eg
 
-    # Sıralama (Puan + Averaj)
     skor_anahtari = puanlar * 1000 + averajlar
     siralamalar = np.argsort(-skor_anahtari, axis=1)
 
@@ -333,10 +329,11 @@ def euro2024_takim_takip(takim: str):
     return {"toplam_mac": len(sonuclar), "mac_bazli_takip": sonuclar}
 
 @st.cache_data
-def euro2024_optimizasyon_ve_oyuncular(match_id: int, rakip_takim: str):
+def euro2024_mac_detay_analiz(match_id: int, rakip_takim: str):
     events = sb.events(match_id=match_id)
     t_ev = events[events["team"] == rakip_takim]
 
+    # 1. Pres Matrisi & Dinamik Programlama
     pres_events = t_ev[t_ev["type"] == "Pressure"].dropna(subset=["location"])
     pres_matrisi = np.zeros((5, 6), dtype=int)
     for loc in pres_events["location"]:
@@ -370,13 +367,56 @@ def euro2024_optimizasyon_ve_oyuncular(match_id: int, rakip_takim: str):
     pres_liderleri = t_ev[t_ev["type"] == "Pressure"]["player"].value_counts().head(5).to_dict()
     pas_liderleri = t_ev[t_ev["type"] == "Pass"]["player"].value_counts().head(5).to_dict()
 
+    # 2. Pas Ağı (Pass Network) Verisi
+    pas_ev = t_ev[t_ev["type"] == "Pass"].copy()
+    if "pass_outcome" in pas_ev.columns:
+        pas_ev = pas_ev[pas_ev["pass_outcome"].isna()]
+    pas_ev = pas_ev.dropna(subset=["player", "pass_recipient", "location"])
+    pas_ev["x"] = pas_ev["location"].apply(lambda l: l[0])
+    pas_ev["y"] = pas_ev["location"].apply(lambda l: l[1])
+
+    top11 = pas_ev["player"].value_counts().head(11).index.tolist()
+    pas_top11 = pas_ev[pas_ev["player"].isin(top11) & pas_ev["pass_recipient"].isin(top11)]
+
+    oyuncu_konum = (
+        pas_top11.groupby("player")
+        .agg(x=("x", "mean"), y=("y", "mean"), pas_sayisi=("x", "count"))
+        .reset_index()
+    )
+    baglantilar = (
+        pas_top11.assign(
+            p1=lambda d: np.minimum(d["player"], d["pass_recipient"]),
+            p2=lambda d: np.maximum(d["player"], d["pass_recipient"])
+        )
+        .groupby(["p1", "p2"])
+        .size()
+        .reset_index(name="sayi")
+    )
+
+    # 3. xG Şut Haritası (Shot Map) Verisi
+    sut_ev = t_ev[t_ev["type"] == "Shot"].dropna(subset=["location"]).copy()
+    sut_listesi = []
+    for _, s_row in sut_ev.iterrows():
+        loc = s_row["location"]
+        sut_listesi.append({
+            "x": float(loc[0]),
+            "y": float(loc[1]),
+            "xg": float(s_row["shot_statsbomb_xg"]) if "shot_statsbomb_xg" in s_row and pd.notna(s_row["shot_statsbomb_xg"]) else 0.05,
+            "gol": str(s_row.get("shot_outcome", "")) == "Goal",
+            "oyuncu": str(s_row.get("player", "")),
+            "sonuc": str(s_row.get("shot_outcome", ""))
+        })
+
     return {
         "toplam_pres_riski": toplam_risk,
         "onerilen_hucum_rotasi": rota_bolgeleri,
         "optimum_satirlar": optimum_satirlar,
         "pres_matrisi": pres_matrisi.tolist(),
         "pres_liderleri": pres_liderleri,
-        "pas_liderleri": pas_liderleri
+        "pas_liderleri": pas_liderleri,
+        "oyuncu_konum": oyuncu_konum.to_dict("records"),
+        "baglantilar": baglantilar.to_dict("records"),
+        "sutlar": sut_listesi,
     }
 
 # ==========================================
@@ -398,7 +438,7 @@ tab_lig, tab_radar, tab_ml, tab_euro = st.tabs([
     f"{secilen_lig_adi} (Puan, Tahmin & Maç)",
     "📈 Elo & Radar Kıyaslama",
     "🤖 ML Kümeleme & Monte Carlo",
-    "🇪🇺 Euro 2024 (Saha, Oyuncu & PDF)"
+    "🇪🇺 Euro 2024 (Saha, Pas Ağı & xG)"
 ])
 
 with st.spinner(f"{secilen_lig_adi} ({secilen_sezon_adi}) verileri yükleniyor..."):
@@ -658,7 +698,7 @@ with tab_ml:
 
 # --- SEKME 4: EURO 2024 ---
 with tab_euro:
-    st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru ve oyuncu liderleri.")
+    st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru, pas ağı ve xG şut haritası.")
 
     takimlar = ["Austria", "Turkey", "Spain", "Germany", "France", "England", "Netherlands", "Portugal"]
     secilen_takim = st.selectbox("Takip Edilecek Rakip Takım:", takimlar)
@@ -685,56 +725,158 @@ with tab_euro:
         col4.metric("Ortalama Pres", f"{df['baski_sayisi'].mean():.0f}")
 
         st.divider()
-        st.subheader("🎯 Maç Bazlı Saha Haritası & Oyuncu Liderleri")
-        secilen_mac_etiketi = st.selectbox("Analiz etmek istediğin maçı seç:", df["mac_etiketi"].tolist(), index=len(df) - 1)
+        secilen_mac_etiketi = st.selectbox("🎯 Analiz etmek istediğin maçı seç:", df["mac_etiketi"].tolist(), index=len(df) - 1)
         secilen_mac = df[df["mac_etiketi"] == secilen_mac_etiketi].iloc[0]
 
-        with st.spinner(f"{secilen_mac['rakip']} maçı için saha ve oyuncu verileri hesaplanıyor..."):
-            detay = euro2024_optimizasyon_ve_oyuncular(int(secilen_mac["match_id"]), aktif_takim)
+        with st.spinner(f"{secilen_mac['rakip']} maçı için saha, pas ağı ve xG verileri hesaplanıyor..."):
+            detay = euro2024_mac_detay_analiz(int(secilen_mac["match_id"]), aktif_takim)
 
-        rota_metni = " ➔ ".join(detay["onerilen_hucum_rotasi"])
-        st.success(f"**Önerilen Minimum Riskli Hücum Rotası:** {rota_metni}")
-        st.info(f"Bu koridordaki toplam rakip pres riski: **{detay['toplam_pres_riski']} pres**")
+        sub_pres, sub_pas, sub_sut = st.tabs([
+            "🛡️ Pres & Optimum Rota",
+            "🕸️ Pas Ağı (Pass Network)",
+            "🎯 xG Şut Haritası (Shot Map)"
+        ])
 
-        pres_matrisi = np.array(detay["pres_matrisi"])
-        optimum_satirlar = detay["optimum_satirlar"]
+        # --- ALT SEKME 1: PRES & OPTİMUM ROTA ---
+        with sub_pres:
+            rota_metni = " ➔ ".join(detay["onerilen_hucum_rotasi"])
+            st.success(f"**Önerilen Minimum Riskli Hücum Rotası:** {rota_metni}")
+            st.info(f"Bu koridordaki toplam rakip pres riski: **{detay['toplam_pres_riski']} pres**")
 
-        pitch = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
-        fig, ax = pitch.draw(figsize=(10, 6))
-        fig.patch.set_facecolor('#0e1117')
+            pres_matrisi = np.array(detay["pres_matrisi"])
+            optimum_satirlar = detay["optimum_satirlar"]
 
-        max_pres = pres_matrisi.max() if pres_matrisi.max() > 0 else 1
-        for r in range(5):
-            for c in range(6):
-                deger = pres_matrisi[r, c]
-                renk = plt.cm.YlOrRd(deger / max_pres)
-                rect = patches.Rectangle((c * 20, r * 16), 20, 16, linewidth=0.8, edgecolor='white', facecolor=renk, alpha=0.65)
-                ax.add_patch(rect)
-                ax.text(c * 20 + 10, r * 16 + 8, f"{int(deger)}", color='black', ha='center', va='center', fontsize=11, fontweight='bold')
+            pitch = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
+            fig, ax = pitch.draw(figsize=(10, 6))
+            fig.patch.set_facecolor('#0e1117')
 
-        xs = [c * 20 + 10 for c in range(6)]
-        ys = [r * 16 + 8 for r in optimum_satirlar]
-        for i in range(5):
-            ax.annotate("", xy=(xs[i+1], ys[i+1]), xytext=(xs[i], ys[i]), arrowprops=dict(arrowstyle="->", color="#00ffff", lw=4))
-        ax.scatter(xs, ys, color="#00ffff", s=120, zorder=5, edgecolors="black")
-        ax.set_title(f"{aktif_takim} vs {secilen_mac['rakip']} — Pres & Optimum Rota (Risk: {detay['toplam_pres_riski']})", color="white", fontsize=12, pad=12)
-        st.pyplot(fig)
+            max_pres = pres_matrisi.max() if pres_matrisi.max() > 0 else 1
+            for r in range(5):
+                for c in range(6):
+                    deger = pres_matrisi[r, c]
+                    renk = plt.cm.YlOrRd(deger / max_pres)
+                    rect = patches.Rectangle((c * 20, r * 16), 20, 16, linewidth=0.8, edgecolor='white', facecolor=renk, alpha=0.65)
+                    ax.add_patch(rect)
+                    ax.text(c * 20 + 10, r * 16 + 8, f"{int(deger)}", color='black', ha='center', va='center', fontsize=11, fontweight='bold')
 
-        st.download_button(
-            label="📄 Saha Scout Raporunu PDF İndir",
-            data=grafigi_pdf_yap(fig),
-            file_name=f"scout_{aktif_takim}_vs_{secilen_mac['rakip']}.pdf",
-            mime="application/pdf"
-        )
+            xs = [c * 20 + 10 for c in range(6)]
+            ys = [r * 16 + 8 for r in optimum_satirlar]
+            for i in range(5):
+                ax.annotate("", xy=(xs[i+1], ys[i+1]), xytext=(xs[i], ys[i]), arrowprops=dict(arrowstyle="->", color="#00ffff", lw=4))
+            ax.scatter(xs, ys, color="#00ffff", s=120, zorder=5, edgecolors="black")
+            ax.set_title(f"{aktif_takim} vs {secilen_mac['rakip']} — Pres & Optimum Rota (Risk: {detay['toplam_pres_riski']})", color="white", fontsize=12, pad=12)
+            st.pyplot(fig)
 
-        st.divider()
-        st.subheader(f"🏅 {aktif_takim} Maç İçi Oyuncu Liderleri (vs {secilen_mac['rakip']})")
-        o_col1, o_col2 = st.columns(2)
-        with o_col1:
-            st.markdown("**🔥 En Çok Pres Yapan 5 Oyuncu**")
-            pres_df = pd.DataFrame(list(detay["pres_liderleri"].items()), columns=["Oyuncu", "Pres"])
-            st.bar_chart(pres_df.set_index("Oyuncu"), color="#ff4b4b")
-        with o_col2:
-            st.markdown("**🎯 En Çok Pas Yapan 5 Oyuncu**")
-            pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
-            st.bar_chart(pas_df.set_index("Oyuncu"), color="#00d4ff")
+            st.download_button(
+                label="📄 Pres & Rota Raporunu PDF İndir",
+                data=grafigi_pdf_yap(fig),
+                file_name=f"scout_{aktif_takim}_vs_{secilen_mac['rakip']}.pdf",
+                mime="application/pdf"
+            )
+
+            st.divider()
+            st.subheader(f"🏅 {aktif_takim} Maç İçi Oyuncu Liderleri (vs {secilen_mac['rakip']})")
+            o_col1, o_col2 = st.columns(2)
+            with o_col1:
+                st.markdown("**🔥 En Çok Pres Yapan 5 Oyuncu**")
+                pres_df = pd.DataFrame(list(detay["pres_liderleri"].items()), columns=["Oyuncu", "Pres"])
+                st.bar_chart(pres_df.set_index("Oyuncu"), color="#ff4b4b")
+            with o_col2:
+                st.markdown("**🎯 En Çok Pas Yapan 5 Oyuncu**")
+                pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
+                st.bar_chart(pas_df.set_index("Oyuncu"), color="#00d4ff")
+
+        # --- ALT SEKME 2: PAS AĞI (PASS NETWORK) ---
+        with sub_pas:
+            min_pas = st.slider("Minimum Pas Bağlantısı Filtresi:", min_value=2, max_value=10, value=3)
+            konum_df = pd.DataFrame(detay["oyuncu_konum"])
+            bag_df = pd.DataFrame(detay["baglantilar"])
+
+            if not konum_df.empty:
+                pitch_p = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
+                fig_p, ax_p = pitch_p.draw(figsize=(10, 6))
+                fig_p.patch.set_facecolor('#0e1117')
+
+                konum_map = {r["player"]: (r["x"], r["y"], r["pas_sayisi"]) for _, r in konum_df.iterrows()}
+                filtre_bag = bag_df[bag_df["sayi"] >= min_pas] if not bag_df.empty else pd.DataFrame()
+                max_bag = filtre_bag["sayi"].max() if not filtre_bag.empty else 1
+
+                for _, b in filtre_bag.iterrows():
+                    if b["p1"] in konum_map and b["p2"] in konum_map:
+                        x1, y1, _ = konum_map[b["p1"]]
+                        x2, y2, _ = konum_map[b["p2"]]
+                        lw = 1.0 + 5.5 * (b["sayi"] / max_bag)
+                        alpha = 0.25 + 0.65 * (b["sayi"] / max_bag)
+                        ax_p.plot([x1, x2], [y1, y2], color="#00d4ff", linewidth=lw, alpha=alpha, zorder=2)
+
+                max_p = konum_df["pas_sayisi"].max() if konum_df["pas_sayisi"].max() > 0 else 1
+                for _, r in konum_df.iterrows():
+                    boyut = 180 + 520 * (r["pas_sayisi"] / max_p)
+                    ax_p.scatter(r["x"], r["y"], s=boyut, color="#ffbe0b", edgecolors="black", linewidth=1.5, zorder=4)
+                    kisa_ad = r["player"].split()[-1]
+                    ax_p.text(r["x"], r["y"] + 3.2, kisa_ad, color="white", ha="center", va="top", fontsize=8.5, fontweight="bold", zorder=5)
+
+                ax_p.set_title(f"{aktif_takim} vs {secilen_mac['rakip']} — Pas Ağı (İlk 11 En Aktif Oyuncu)", color="white", fontsize=12, pad=12)
+                st.pyplot(fig_p)
+
+                st.download_button(
+                    label="📄 Pas Ağı Raporunu PDF İndir",
+                    data=grafigi_pdf_yap(fig_p),
+                    file_name=f"pas_agi_{aktif_takim}_vs_{secilen_mac['rakip']}.pdf",
+                    mime="application/pdf"
+                )
+            else:
+                st.warning("Bu maç için pas ağı verisi bulunamadı.")
+
+        # --- ALT SEKME 3: xG ŞUT HARİTASI (SHOT MAP) ---
+        with sub_sut:
+            sut_df = pd.DataFrame(detay["sutlar"])
+            if not sut_df.empty:
+                toplam_sut = len(sut_df)
+                toplam_gol = int(sut_df["gol"].sum())
+                toplam_xg = float(sut_df["xg"].sum())
+
+                s1, s2, s3, s4 = st.columns(4)
+                s1.metric("Toplam Şut", toplam_sut)
+                s2.metric("Gol", toplam_gol)
+                s3.metric("Toplam xG", f"{toplam_xg:.2f}")
+                s4.metric("Şut Başına xG", f"{(toplam_xg / toplam_sut):.2f}")
+
+                pitch_s = Pitch(pitch_type='statsbomb', pitch_color='#1b4332', line_color='white')
+                fig_s, ax_s = pitch_s.draw(figsize=(10, 6))
+                fig_s.patch.set_facecolor('#0e1117')
+                ax_s.set_xlim(55, 122)
+
+                gol_df = sut_df[sut_df["gol"]]
+                kacan_df = sut_df[~sut_df["gol"]]
+
+                if not kacan_df.empty:
+                    ax_s.scatter(
+                        kacan_df["x"], kacan_df["y"],
+                        s=kacan_df["xg"] * 900 + 70,
+                        color="#ff4b4b", alpha=0.7, edgecolors="white", linewidth=1,
+                        label="Şut (Gol Değil)", zorder=3
+                    )
+                if not gol_df.empty:
+                    ax_s.scatter(
+                        gol_df["x"], gol_df["y"],
+                        s=gol_df["xg"] * 1000 + 160,
+                        color="#00e676", marker="*", edgecolors="black", linewidth=1,
+                        label="GOL", zorder=5
+                    )
+                    for _, g in gol_df.iterrows():
+                        kisa_ad = g["oyuncu"].split()[-1]
+                        ax_s.text(g["x"], g["y"] - 2.5, f"{kisa_ad} ({g['xg']:.2f})", color="#00e676", ha="center", fontsize=8.5, fontweight="bold", zorder=6)
+
+                ax_s.legend(loc="lower left", facecolor="#1e222b", edgecolor="none", labelcolor="white")
+                ax_s.set_title(f"{aktif_takim} vs {secilen_mac['rakip']} — xG Şut Haritası (Toplam xG: {toplam_xg:.2f})", color="white", fontsize=12, pad=12)
+                st.pyplot(fig_s)
+
+                st.download_button(
+                    label="📄 xG Şut Haritasını PDF İndir",
+                    data=grafigi_pdf_yap(fig_s),
+                    file_name=f"xg_sut_{aktif_takim}_vs_{secilen_mac['rakip']}.pdf",
+                    mime="application/pdf"
+                )
+            else:
+                st.warning("Bu maç için şut verisi bulunamadı.")
