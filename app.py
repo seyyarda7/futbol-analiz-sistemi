@@ -1,4 +1,5 @@
 import io
+import re
 import math
 import streamlit as st
 import requests
@@ -30,17 +31,14 @@ html, body, [class*="css"] {
     font-family: 'Space Grotesk', sans-serif;
 }
 
-/* Arka Plan */
 .stApp {
     background: radial-gradient(circle at 15% 10%, #131c31 0%, #0B0F19 55%, #070a12 100%);
     color: #F1F5F9;
 }
 
-/* Gereksiz Streamlit Footer & Üst Çizgi Temizliği */
 footer {visibility: hidden;}
 #MainMenu {visibility: hidden;}
 
-/* Hero Banner */
 .hero-banner {
     background: linear-gradient(135deg, rgba(0, 212, 255, 0.14) 0%, rgba(19, 26, 42, 0.92) 55%, rgba(0, 230, 118, 0.10) 100%);
     border: 1px solid rgba(0, 212, 255, 0.28);
@@ -77,7 +75,6 @@ footer {visibility: hidden;}
     margin-bottom: 8px;
 }
 
-/* Glassmorphism KPI Kartları (st.metric) */
 div[data-testid="stMetric"] {
     background: rgba(19, 26, 42, 0.72);
     backdrop-filter: blur(10px);
@@ -101,12 +98,11 @@ div[data-testid="stMetricLabel"] {
     font-size: 0.85rem;
 }
 
-/* Pill Tarzı Sekmeler (st.tabs) */
 button[data-baseweb="tab"] {
     background: rgba(19, 26, 42, 0.75) !important;
     border: 1px solid rgba(148, 163, 184, 0.18) !important;
     border-radius: 10px !important;
-    padding: 8px 16px !important;
+    padding: 8px 14px !important;
     margin-right: 6px !important;
     color: #CBD5E1 !important;
     font-weight: 600 !important;
@@ -122,7 +118,6 @@ div[data-baseweb="tab-highlight"] {
     display: none;
 }
 
-/* Broadcast Skorbord & Olasılık Barı */
 .broadcast-card {
     background: linear-gradient(180deg, rgba(22, 31, 50, 0.95) 0%, rgba(13, 18, 30, 0.95) 100%);
     border: 1px solid rgba(0, 212, 255, 0.25);
@@ -134,7 +129,7 @@ div[data-baseweb="tab-highlight"] {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    font-size: 1.25rem;
+    font-size: 1.2rem;
     font-weight: 700;
     margin-bottom: 12px;
 }
@@ -152,7 +147,6 @@ div[data-baseweb="tab-highlight"] {
 .prob-ber { background: #475569; color: #F8FAFC; display: flex; align-items: center; justify-content: center; }
 .prob-dep { background: linear-gradient(90deg, #ff4b4b, #cc2936); color: #FFFFFF; display: flex; align-items: center; justify-content: center; }
 
-/* Otomatik Scout Yorumu Kutusu */
 .insight-box {
     background: rgba(0, 212, 255, 0.08);
     border-left: 4px solid #00D4FF;
@@ -175,6 +169,15 @@ LIGLER = {
     "🇪🇸 La Liga": "SP1",
     "🇮🇹 Serie A": "I1",
     "🇩🇪 Bundesliga": "D1",
+}
+
+ESPN_LIGLER = {
+    "🇹🇷 Süper Lig": "tur.1",
+    "🇬🇧 Premier Lig": "eng.1",
+    "🇪🇸 La Liga": "esp.1",
+    "🇮🇹 Serie A": "ita.1",
+    "🇩🇪 Bundesliga": "ger.1",
+    "🏆 Şampiyonlar Ligi": "uefa.champions",
 }
 
 SEZONLAR = {
@@ -205,6 +208,124 @@ def coklu_pdf_yap(fig_listesi):
                 pdf.savefig(fig, bbox_inches="tight", facecolor=fig.get_facecolor())
     buf.seek(0)
     return buf
+
+def dakika_coz(clock_str: str, state: str):
+    if state == "post":
+        return 90
+    if state == "pre":
+        return 0
+    m = re.search(r"\d+", str(clock_str))
+    return min(90, int(m.group())) if m else 45
+
+def inplay_poisson(ev_skor: int, dep_skor: int, dakika: int, ev_kirmizi: int = 0, dep_kirmizi: int = 0, baz_ev: float = 1.45, baz_dep: float = 1.15):
+    kalan_oran = max(0.0, (90 - min(90, dakika)) / 90.0)
+    if kalan_oran == 0:
+        if ev_skor > dep_skor:
+            return 1.0, 0.0, 0.0
+        elif ev_skor < dep_skor:
+            return 0.0, 0.0, 1.0
+        return 0.0, 1.0, 0.0
+
+    # Kırmızı kart etkisi: kart gören takımın hücumu düşer, rakibin artar
+    lam_ev = baz_ev * kalan_oran * (0.78 ** ev_kirmizi) * (1.18 ** dep_kirmizi)
+    lam_dep = baz_dep * kalan_oran * (0.78 ** dep_kirmizi) * (1.18 ** ev_kirmizi)
+
+    ev_w, ber, dep_w = 0.0, 0.0, 0.0
+    for i in range(6):
+        for j in range(6):
+            p = poisson_olasilik(i, lam_ev) * poisson_olasilik(j, lam_dep)
+            if ev_skor + i > dep_skor + j:
+                ev_w += p
+            elif ev_skor + i == dep_skor + j:
+                ber += p
+            else:
+                dep_w += p
+    toplam = ev_w + ber + dep_w
+    return (ev_w / toplam, ber / toplam, dep_w / toplam) if toplam > 0 else (0.33, 0.34, 0.33)
+
+# ==========================================
+# CANLI VERİ ÇEKME (ESPN AÇIK JSON - ANAHTARSIZ)
+# ==========================================
+@st.cache_data(ttl=60)
+def espn_canli_skorlar(espn_kod: str):
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_kod}/scoreboard"
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        r.raise_for_status()
+        data = r.json()
+    except Exception:
+        return []
+
+    maclar = []
+    for event in data.get("events", []):
+        try:
+            comp = event["competitions"][0]
+            durum = event["status"]["type"]["state"]
+            dakika_str = event["status"].get("displayClock", "0'")
+            detay = event["status"]["type"].get("shortDetail", "")
+            ev = next(c for c in comp["competitors"] if c["homeAway"] == "home")
+            dep = next(c for c in comp["competitors"] if c["homeAway"] == "away")
+
+            maclar.append({
+                "id": event["id"],
+                "lig_kod": espn_kod,
+                "ev_sahibi": ev["team"]["displayName"],
+                "deplasman": dep["team"]["displayName"],
+                "ev_skor": int(ev.get("score", 0) or 0),
+                "dep_skor": int(dep.get("score", 0) or 0),
+                "durum": durum,
+                "dakika_str": dakika_str,
+                "dakika": dakika_coz(dakika_str, durum),
+                "detay": detay,
+            })
+        except Exception:
+            continue
+    return maclar
+
+@st.cache_data(ttl=60)
+def espn_mac_ozeti(espn_kod: str, event_id: str):
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_kod}/summary?event={event_id}"
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        r.raise_for_status()
+        data = r.json()
+    except Exception:
+        return None
+
+    istatistikler = {"ev": {}, "dep": {}}
+    box_teams = data.get("boxscore", {}).get("teams", [])
+    for idx, side in enumerate(["ev", "dep"]):
+        if idx < len(box_teams):
+            for st_item in box_teams[idx].get("statistics", []):
+                ad = st_item.get("name", "")
+                val = st_item.get("displayValue", "0")
+                try:
+                    istatistikler[side][ad] = float(str(val).replace("%", "").strip())
+                except Exception:
+                    istatistikler[side][ad] = 0.0
+
+    # Gol ve Kırmızı Kart Olayları
+    olaylar = []
+    header_comp = data.get("header", {}).get("competitions", [{}])[0]
+    ev_id = ""
+    for c in header_comp.get("competitors", []):
+        if c.get("homeAway") == "home":
+            ev_id = str(c.get("id", ""))
+
+    for ev_item in data.get("keyEvents", []):
+        tip = ev_item.get("type", {}).get("text", "").lower()
+        dk_txt = ev_item.get("clock", {}).get("displayValue", "0'")
+        m = re.search(r"\d+", str(dk_txt))
+        dk = min(90, int(m.group())) if m else 0
+        t_id = str(ev_item.get("team", {}).get("id", ""))
+        taraf = "ev" if t_id == ev_id else "dep"
+        if "goal" in tip and "disallowed" not in tip:
+            olaylar.append({"dk": dk, "tip": "gol", "taraf": taraf, "aciklama": ev_item.get("text", "Gol")})
+        elif "red card" in tip:
+            olaylar.append({"dk": dk, "tip": "kirmizi", "taraf": taraf, "aciklama": ev_item.get("text", "Kırmızı Kart")})
+
+    olaylar.sort(key=lambda x: x["dk"])
+    return {"istatistikler": istatistikler, "olaylar": olaylar}
 
 # ==========================================
 # VERİ ÇEKME & ANALİZ FONKSİYONLARI (CACHE)
@@ -791,7 +912,7 @@ def euro_isi_haritasi_olustur(aksiyon_df, baslik):
 # ==========================================
 with st.sidebar:
     st.markdown("### ⚽ SCOUT ANALİTİK PRO")
-    st.caption("Çoklu Lig, Makine Öğrenmesi & Taktiksel Optimizasyon")
+    st.caption("Canlı Veri, Makine Öğrenmesi & Taktiksel Optimizasyon")
     st.divider()
 
     secilen_lig_adi = st.selectbox("🌍 Lig Seç:", list(LIGLER.keys()), index=0)
@@ -802,8 +923,8 @@ with st.sidebar:
 
     st.divider()
     with st.expander("📐 Akademik Metodoloji & Formüller"):
-        st.markdown("**1. Poisson Skor Modeli**")
-        st.latex(r"P(X=k) = \frac{\lambda^k e^{-\lambda}}{k!}")
+        st.markdown("**1. In-Play Poisson & Kırmızı Kart**")
+        st.latex(r"\lambda_{kalan} = \lambda_0 \cdot \frac{90 - t}{90} \cdot 0.78^{R_{k}} \cdot 1.18^{R_{r}}")
         st.markdown("**2. Dinamik Elo Reyting**")
         st.latex(r"E_A = \frac{1}{1 + 10^{(R_B - (R_A + 60))/400}}")
         st.markdown("**3. Z-Score & Anomali**")
@@ -813,7 +934,7 @@ with st.sidebar:
         st.markdown("**5. Dinamik Programlama (Optimum Rota)**")
         st.latex(r"dp[r,c] = P[r,c] + \min_{r' \in [r-1,r+1]} dp[r', c-1]")
 
-    st.caption("Veri: football-data.co.uk & StatsBomb Open Data")
+    st.caption("Veri: football-data.co.uk, ESPN Open JSON & StatsBomb")
 
 # ==========================================
 # VERİ YÜKLEME & HERO BANNER
@@ -829,16 +950,14 @@ else:
     tum_maclar_df = pd.DataFrame(lig_cevap["maclar"])
     takim_listesi = sorted(list(set(tum_maclar_df["ev_sahibi"]).union(set(tum_maclar_df["deplasman"]))))
 
-# Hero Banner
 st.markdown(f"""
 <div class="hero-banner">
-    <div class="live-badge">● CANLI VERİ • {len(tum_maclar_df)} MAÇ ANALİZ EDİLDİ</div>
+    <div class="live-badge">● CANLI VERİ & ANALİTİK • {len(tum_maclar_df)} SEZON MAÇI YÜKLENDİ</div>
     <h1 class="hero-title">Otomatik Futbol Rakip Takip & Optimizasyon Sistemi</h1>
-    <p class="hero-sub">{secilen_lig_adi} ({secilen_sezon_adi}) & Euro 2024 — Poisson, Dinamik Elo, K-Means/PCA, Monte Carlo, Z-Score & Saha Scout Platformu</p>
+    <p class="hero-sub">{secilen_lig_adi} ({secilen_sezon_adi}), Canlı Maç Merkezi & Euro 2024 — In-Play Poisson, Elo, K-Means/PCA, Monte Carlo, Z-Score & Saha Scout Platformu</p>
 </div>
 """, unsafe_allow_html=True)
 
-# Hızlı Üst Özet KPI Kartları
 if not tum_maclar_df.empty:
     kronolojik_genel = tum_maclar_df.sort_values("tarih")
     puan_df_genel = puan_durumu_hesapla(kronolojik_genel, takim_listesi)
@@ -859,13 +978,219 @@ st.write("")
 # ==========================================
 # ARAYÜZ SEKMELERİ
 # ==========================================
-tab_lig, tab_radar, tab_ml, tab_zscore, tab_euro = st.tabs([
-    f"{secilen_lig_adi} (Puan, Tahmin & Maç)",
-    "📈 Elo & Radar Kıyaslama",
-    "🤖 ML Kümeleme & Monte Carlo",
+tab_canli, tab_lig, tab_radar, tab_ml, tab_zscore, tab_euro = st.tabs([
+    "🔴 Canlı Maç Merkezi",
+    f"{secilen_lig_adi} (Puan & Tahmin)",
+    "📈 Elo & Radar",
+    "🤖 ML & Monte Carlo",
     "📊 Z-Score & Anomali",
-    "🇪🇺 Euro 2024 (Saha, Pas Ağı & Isı)"
+    "🇪🇺 Euro 2024 Scout"
 ])
+
+# --- SEKME 0: CANLI MAÇ MERKEZİ ---
+with tab_canli:
+    c_top1, c_top2 = st.columns([2, 1])
+    with c_top1:
+        canli_lig_sec = st.selectbox("📡 Canlı / Güncel Skorboard Ligi Seç:", list(ESPN_LIGLER.keys()), index=0)
+    with c_top2:
+        st.write("")
+        if st.button("🔄 Canlı Skorları Yenile", type="primary", use_container_width=True):
+            espn_canli_skorlar.clear()
+            espn_mac_ozeti.clear()
+            st.rerun()
+
+    espn_kod = ESPN_LIGLER[canli_lig_sec]
+    canli_maclar = espn_canli_skorlar(espn_kod)
+
+    if not canli_maclar:
+        st.info("Bu lig için şu an ESPN skorboard listesinde aktif veya güncel maç bulunamadı. Diğer ligleri seçebilirsin.")
+    else:
+        aktif_sayisi = sum(1 for m in canli_maclar if m["durum"] == "in")
+        st.caption(f"**{canli_lig_sec}** — Toplam **{len(canli_maclar)}** maç listelendi (**{aktif_sayisi}** tanesi şu an canlı).")
+
+        # Maç Seçici
+        mac_etiketleri = []
+        for m in canli_maclar:
+            ikon = "🔴 CANLI" if m["durum"] == "in" else ("✅ BİTTİ" if m["durum"] == "post" else "🕒 BAŞLAMADI")
+            mac_etiketleri.append(f"{ikon} ({m['detay']}) | {m['ev_sahibi']} {m['ev_skor']} - {m['dep_skor']} {m['deplasman']}")
+
+        secilen_canli_idx = st.selectbox("🎯 Detaylı Canlı Analiz & In-Play Model İçin Maç Seç:", range(len(mac_etiketleri)), format_func=lambda i: mac_etiketleri[i])
+        m = canli_maclar[secilen_canli_idx]
+        ozet = espn_mac_ozeti(espn_kod, m["id"])
+
+        # Canlı Skorbord + In-Play Simülasyon Kontrolü
+        st.markdown(f"""
+        <div class="broadcast-card" style="text-align:center;">
+            <span style="color:#00E676; font-family:'JetBrains Mono',monospace; font-size:0.85rem;">{m['detay']} • {canli_lig_sec}</span>
+            <div style="font-size:1.7rem; font-weight:700; margin-top:4px;">
+                <span style="color:#00D4FF;">{m['ev_sahibi']}</span>
+                <span style="margin:0 18px; font-family:'JetBrains Mono',monospace; color:#FFFFFF;">{m['ev_skor']} - {m['dep_skor']}</span>
+                <span style="color:#FF4B4B;">{m['deplasman']}</span>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        ev_st = ozet["istatistikler"]["ev"] if ozet else {}
+        dep_st = ozet["istatistikler"]["dep"] if ozet else {}
+        ev_kirmizi_gercek = int(ev_st.get("redCards", 0))
+        dep_kirmizi_gercek = int(dep_st.get("redCards", 0))
+
+        # 1. Kırmızı Kart Duyarlı In-Play Poisson (Biten maçlarda da test için dakika kaydırıcı)
+        st.subheader("⚡ Kırmızı Kart Duyarlı In-Play Poisson Tahmini")
+        sim_c1, sim_c2, sim_c3 = st.columns([2, 1, 1])
+        with sim_c1:
+            varsayilan_dk = m["dakika"] if m["durum"] == "in" else 65
+            secilen_dk = st.slider("Analiz Dakikası (Canlı veya Senaryo Testi):", 0, 90, varsayilan_dk)
+        with sim_c2:
+            ev_kk = st.number_input(f"{m['ev_sahibi'][:12]} Kırmızı Kart:", 0, 3, ev_kirmizi_gercek)
+        with sim_c3:
+            dep_kk = st.number_input(f"{m['deplasman'][:12]} Kırmızı Kart:", 0, 3, dep_kirmizi_gercek)
+
+        ev_p, ber_p, dep_p = inplay_poisson(m["ev_skor"], m["dep_skor"], secilen_dk, ev_kk, dep_kk)
+        ev_py, ber_py, dep_py = round(ev_p * 100, 1), round(ber_p * 100, 1), round(dep_p * 100, 1)
+
+        st.markdown(f"""
+        <div class="broadcast-card">
+            <div class="prob-bar">
+                <div class="prob-ev" style="width:{ev_py}%;">{m['ev_sahibi'][:10]} %{ev_py}</div>
+                <div class="prob-ber" style="width:{ber_py}%;">X %{ber_py}</div>
+                <div class="prob-dep" style="width:{dep_py}%;">{m['deplasman'][:10]} %{dep_py}</div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        # 2. Canlı Momentum & Baskı Endeksi
+        ev_pos = ev_st.get("possessionPct", 50.0)
+        dep_pos = dep_st.get("possessionPct", 50.0)
+        ev_sut = ev_st.get("totalShots", 0.0)
+        dep_sut = dep_st.get("totalShots", 0.0)
+        ev_isab = ev_st.get("shotsOnTarget", 0.0)
+        dep_isab = dep_st.get("shotsOnTarget", 0.0)
+        ev_korn = ev_st.get("wonCorners", 0.0)
+        dep_korn = dep_st.get("wonCorners", 0.0)
+
+        ev_mom = ev_pos * 0.4 + ev_sut * 2.5 + ev_isab * 5.0 + ev_korn * 2.0
+        dep_mom = dep_pos * 0.4 + dep_sut * 2.5 + dep_isab * 5.0 + dep_korn * 2.0
+        top_mom = ev_mom + dep_mom if (ev_mom + dep_mom) > 0 else 1.0
+        ev_mom_y = round(ev_mom / top_mom * 100, 1)
+        dep_mom_y = round(100.0 - ev_mom_y, 1)
+
+        st.subheader("🔥 Canlı Momentum & Hakimiyet Endeksi")
+        mc1, mc2, mc3, mc4 = st.columns(4)
+        mc1.metric("Topla Oynama (%)", f"%{ev_pos:.0f} - %{dep_pos:.0f}")
+        mc2.metric("Toplam Şut", f"{int(ev_sut)} - {int(dep_sut)}")
+        mc3.metric("İsabetli Şut", f"{int(ev_isab)} - {int(dep_isab)}")
+        mc4.metric("Korner", f"{int(ev_korn)} - {int(dep_korn)}")
+
+        st.markdown(f"""
+        <div class="prob-bar" style="margin-bottom:14px;">
+            <div class="prob-ev" style="width:{ev_mom_y}%;">Hakimiyet: {m['ev_sahibi'][:10]} %{ev_mom_y}</div>
+            <div class="prob-dep" style="width:{dep_mom_y}%;">{m['deplasman'][:10]} %{dep_mom_y}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        # 3. Dakika Bazlı Kazanma Olasılığı Grafiği (Win Probability)
+        st.subheader("📈 Dakika Bazlı Kazanma Olasılığı (Win Probability)")
+        olaylar = ozet["olaylar"] if ozet else []
+        max_dk = max(1, m["dakika"] if m["durum"] != "pre" else 90)
+        dk_list, ev_wp_list, dep_wp_list = [], [], []
+        g_ev, g_dep, k_ev, k_dep = 0, 0, 0, 0
+
+        for dk in range(0, max_dk + 1, 2):
+            for ol in olaylar:
+                if dk - 2 < ol["dk"] <= dk:
+                    if ol["tip"] == "gol":
+                        if ol["taraf"] == "ev": g_ev += 1
+                        else: g_dep += 1
+                    elif ol["tip"] == "kirmizi":
+                        if ol["taraf"] == "ev": k_ev += 1
+                        else: k_dep += 1
+            ew, _, dw = inplay_poisson(g_ev, g_dep, dk, k_ev, k_dep)
+            dk_list.append(dk)
+            ev_wp_list.append(round(ew * 100, 1))
+            dep_wp_list.append(round(dw * 100, 1))
+
+        fig_wp = go.Figure()
+        fig_wp.add_trace(go.Scatter(x=dk_list, y=ev_wp_list, mode="lines", name=f"{m['ev_sahibi']} Kazanır (%)", line=dict(color="#00D4FF", width=3)))
+        fig_wp.add_trace(go.Scatter(x=dk_list, y=dep_wp_list, mode="lines", name=f"{m['deplasman']} Kazanır (%)", line=dict(color="#FF4B4B", width=3)))
+        for ol in olaylar:
+            renk_ol = "#00E676" if ol["tip"] == "gol" else "#FFBE0B"
+            fig_wp.add_vline(x=ol["dk"], line_color=renk_ol, line_dash="dot", line_width=1.5)
+        fig_wp.update_layout(
+            template="plotly_dark", height=340,
+            xaxis_title="Dakika", yaxis_title="Kazanma Olasılığı (%)", yaxis=dict(range=[0, 100]),
+            hovermode="x unified", paper_bgcolor=BG_DARK, plot_bgcolor=PLOT_BG
+        )
+        st.plotly_chart(fig_wp, use_container_width=True)
+
+    st.divider()
+
+    # 4. Canlı Puan Durumu (Live Table)
+    st.subheader("🏆 Canlı Puan Durumu (Live Table)")
+    if not tum_maclar_df.empty:
+        canli_aktif = [x for x in canli_maclar if x["durum"] == "in"]
+        live_df = puan_df_genel.copy()
+        live_df["Eski Sıra"] = live_df.index
+        if canli_aktif:
+            for cm in canli_aktif:
+                for idx, row in live_df.iterrows():
+                    t_ad = row["Takım"].lower()
+                    if t_ad in cm["ev_sahibi"].lower() or cm["ev_sahibi"].lower() in t_ad:
+                        live_df.at[idx, "O"] += 1
+                        live_df.at[idx, "Av"] += cm["ev_skor"] - cm["dep_skor"]
+                        live_df.at[idx, "Puan"] += 3 if cm["ev_skor"] > cm["dep_skor"] else (1 if cm["ev_skor"] == cm["dep_skor"] else 0)
+                    elif t_ad in cm["deplasman"].lower() or cm["deplasman"].lower() in t_ad:
+                        live_df.at[idx, "O"] += 1
+                        live_df.at[idx, "Av"] += cm["dep_skor"] - cm["ev_skor"]
+                        live_df.at[idx, "Puan"] += 3 if cm["dep_skor"] > cm["ev_skor"] else (1 if cm["ev_skor"] == cm["dep_skor"] else 0)
+            live_df = live_df.sort_values(["Puan", "Av", "AG"], ascending=False).reset_index(drop=True)
+            live_df.index = live_df.index + 1
+            live_df["Değişim"] = live_df.apply(lambda r: f"▲ +{r['Eski Sıra'] - r.name}" if r["Eski Sıra"] > r.name else (f"▼ {r['Eski Sıra'] - r.name}" if r["Eski Sıra"] < r.name else "—"), axis=1)
+            st.success(f"Şu an canlı oynanan **{len(canli_aktif)}** maçın skorları tabloya anlık işlendi.")
+        else:
+            live_df["Değişim"] = "—"
+            st.caption("Şu an bu ligde canlı oynanan maç yok; mevcut güncel puan durumu gösteriliyor.")
+        st.dataframe(live_df[["Takım", "O", "Av", "Puan", "Değişim", "Son 5"]], use_container_width=True, height=340)
+
+    st.divider()
+
+    # 5 & 6. Çoklu Lig "Gol Geliyor" Radarı & Tempo Sıralaması
+    st.subheader("🚨 Çoklu Lig 'Gol Geliyor' Radarı & Tempo Sıralaması")
+    if st.button("📡 Tüm Avrupa Liglerini & Süper Lig'i Tara", type="primary"):
+        radar_satirlari = []
+        with st.spinner("5 Büyük Lig, Süper Lig ve Şampiyonlar Ligi taranıyor..."):
+            for l_ad, l_kod in ESPN_LIGLER.items():
+                for gm in espn_canli_skorlar(l_kod):
+                    if gm["durum"] in ["in", "post"]:
+                        oz = espn_mac_ozeti(l_kod, gm["id"])
+                        es = oz["istatistikler"]["ev"] if oz else {}
+                        ds = oz["istatistikler"]["dep"] if oz else {}
+                        top_sut = int(es.get("totalShots", 0) + ds.get("totalShots", 0))
+                        top_gol = gm["ev_skor"] + gm["dep_skor"]
+                        dk_g = max(1, gm["dakika"])
+                        tempo = round((top_sut + top_gol * 4) / dk_g * 10, 2)
+
+                        sinyal = "⚖️ Normal"
+                        if es.get("totalShots", 0) >= 10 and gm["ev_skor"] == 0:
+                            sinyal = f"🔥 {gm['ev_sahibi']} Gol Sinyali"
+                        elif ds.get("totalShots", 0) >= 10 and gm["dep_skor"] == 0:
+                            sinyal = f"🔥 {gm['deplasman']} Gol Sinyali"
+                        elif tempo >= 4.5:
+                            sinyal = "⚡ Yüksek Tempo"
+
+                        radar_satirlari.append({
+                            "Lig": l_ad,
+                            "Durum": gm["detay"],
+                            "Maç": f"{gm['ev_sahibi']} {gm['ev_skor']} - {gm['dep_skor']} {gm['deplasman']}",
+                            "Toplam Şut": top_sut,
+                            "Tempo Skoru": tempo,
+                            "Radar Sinyali": sinyal
+                        })
+        if radar_satirlari:
+            radar_df = pd.DataFrame(radar_satirlari).sort_values("Tempo Skoru", ascending=False).reset_index(drop=True)
+            st.dataframe(radar_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("Şu an taranacak aktif veya yeni bitmiş maç bulunamadı.")
 
 # --- SEKME 1: LİG ANALİZİ ---
 with tab_lig:
@@ -913,7 +1238,6 @@ with tab_lig:
             ber_y = round(beraberlik * 100, 1)
             dep_y = round(dep_kazanir * 100, 1)
 
-            # Broadcast Olasılık Barı
             st.markdown(f"""
             <div class="broadcast-card">
                 <div class="broadcast-teams">
@@ -929,7 +1253,6 @@ with tab_lig:
             </div>
             """, unsafe_allow_html=True)
 
-            # Otomatik Scout Yorumu
             ev_z = z_df_genel.loc[ev_sec, "Bileşik Z-Score"]
             dep_z = z_df_genel.loc[dep_sec, "Bileşik Z-Score"]
             ev_elo = elo_df_genel[elo_df_genel["Takım"] == ev_sec]["Elo Puanı"].iloc[0]
