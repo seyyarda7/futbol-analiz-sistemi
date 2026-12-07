@@ -13,6 +13,22 @@ st.set_page_config(page_title="Otomatik Futbol Rakip Takip", layout="wide")
 st.title("⚽ Otomatik Futbol Rakip Takip & Optimizasyon Sistemi")
 
 # ==========================================
+# SABİTLER (LİGLER & SEZONLAR)
+# ==========================================
+LIGLER = {
+    "🇹🇷 Süper Lig": "T1",
+    "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier Lig": "E0",
+    "🇪🇸 La Liga": "SP1",
+    "🇮🇹 Serie A": "I1",
+    "🇩🇪 Bundesliga": "D1",
+}
+
+SEZONLAR = {
+    "2024-25": "2425",
+    "2023-24": "2324",
+}
+
+# ==========================================
 # YARDIMCI & VERİ ÇEKME FONKSİYONLARI (CACHE)
 # ==========================================
 def poisson_olasilik(k, lam):
@@ -25,8 +41,8 @@ def grafigi_pdf_yap(fig):
     return buf
 
 @st.cache_data(ttl=86400)
-def superlig_maclari_getir():
-    url = "https://www.football-data.co.uk/mmz4281/2425/T1.csv"
+def lig_maclari_getir(lig_kodu: str, sezon_kodu: str):
+    url = f"https://www.football-data.co.uk/mmz4281/{sezon_kodu}/{lig_kodu}.csv"
     try:
         cevap = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
         cevap.raise_for_status()
@@ -70,6 +86,104 @@ def superlig_maclari_getir():
         })
 
     return {"maclar": maclar}
+
+def elo_hesapla(kronolojik_df: pd.DataFrame, takim_listesi: list):
+    elo = {t: 1500.0 for t in takim_listesi}
+    gecmis = {t: [1500.0] for t in takim_listesi}
+    k_faktor = 25.0
+    ev_avantaji = 60.0
+
+    for _, r in kronolojik_df.iterrows():
+        ev, dep = r["ev_sahibi"], r["deplasman"]
+        eg, dg = r["ev_gol"], r["dep_gol"]
+
+        beklenen_ev = 1.0 / (1.0 + 10.0 ** ((elo[dep] - (elo[ev] + ev_avantaji)) / 400.0))
+        if eg > dg:
+            skor_ev = 1.0
+        elif eg < dg:
+            skor_ev = 0.0
+        else:
+            skor_ev = 0.5
+
+        fark_carpani = 1.0 + 0.25 * max(0, abs(eg - dg) - 1)
+        degisim = k_faktor * fark_carpani * (skor_ev - beklenen_ev)
+
+        elo[ev] += degisim
+        elo[dep] -= degisim
+        gecmis[ev].append(round(elo[ev], 1))
+        gecmis[dep].append(round(elo[dep], 1))
+
+    elo_df = pd.DataFrame([
+        {"Takım": t, "Elo Puanı": round(v, 1), "Başlangıca Göre": round(v - 1500.0, 1)}
+        for t, v in elo.items()
+    ]).sort_values("Elo Puanı", ascending=False).reset_index(drop=True)
+    elo_df.index = elo_df.index + 1
+    return elo_df, gecmis
+
+def takim_istatistik_ozeti(df: pd.DataFrame, takim_listesi: list):
+    satirlar = []
+    for t in takim_listesi:
+        ev = df[df["ev_sahibi"] == t]
+        dep = df[df["deplasman"] == t]
+        o = len(ev) + len(dep)
+        if o == 0:
+            continue
+        satirlar.append({
+            "Takım": t,
+            "Gol/Maç": (ev["ev_gol"].sum() + dep["dep_gol"].sum()) / o,
+            "Yenen Gol/Maç": (ev["dep_gol"].sum() + dep["ev_gol"].sum()) / o,
+            "Şut/Maç": (ev["ev_sut"].sum() + dep["dep_sut"].sum()) / o,
+            "İsabetli Şut/Maç": (ev["ev_isabetli"].sum() + dep["dep_isabetli"].sum()) / o,
+            "Korner/Maç": (ev["ev_korner"].sum() + dep["dep_korner"].sum()) / o,
+            "Faul/Maç": (ev["ev_faul"].sum() + dep["dep_faul"].sum()) / o,
+        })
+    return pd.DataFrame(satirlar).set_index("Takım")
+
+def radar_grafigi_ciz(ozet_df: pd.DataFrame, t1: str, t2: str):
+    metrikler = [
+        ("Gol/Maç", "Hücum (Gol)", False),
+        ("Yenen Gol/Maç", "Savunma", True),
+        ("Şut/Maç", "Şut Hacmi", False),
+        ("İsabetli Şut/Maç", "Şut İsabeti", False),
+        ("Korner/Maç", "Baskı (Korner)", False),
+        ("Faul/Maç", "Disiplin", True),
+    ]
+
+    etiketler = [m[1] for m in metrikler]
+    v1, v2 = [], []
+    for col, _, ters in metrikler:
+        mn, mx = ozet_df[col].min(), ozet_df[col].max()
+        span = (mx - mn) if mx != mn else 1.0
+        n1 = (ozet_df.loc[t1, col] - mn) / span
+        n2 = (ozet_df.loc[t2, col] - mn) / span
+        if ters:
+            n1, n2 = 1.0 - n1, 1.0 - n2
+        v1.append(0.15 + 0.85 * n1)
+        v2.append(0.15 + 0.85 * n2)
+
+    acilar = np.linspace(0, 2 * np.pi, len(etiketler), endpoint=False).tolist()
+    v1 += v1[:1]
+    v2 += v2[:1]
+    acilar += acilar[:1]
+
+    fig, ax = plt.subplots(figsize=(6.5, 5.5), subplot_kw=dict(polar=True))
+    fig.patch.set_facecolor("#0e1117")
+    ax.set_facecolor("#161b22")
+
+    ax.plot(acilar, v1, color="#00d4ff", linewidth=2.5, label=t1)
+    ax.fill(acilar, v1, color="#00d4ff", alpha=0.25)
+    ax.plot(acilar, v2, color="#ff4b4b", linewidth=2.5, label=t2)
+    ax.fill(acilar, v2, color="#ff4b4b", alpha=0.25)
+
+    ax.set_xticks(acilar[:-1])
+    ax.set_xticklabels(etiketler, color="white", fontsize=10, fontweight="bold")
+    ax.set_ylim(0, 1.05)
+    ax.set_yticklabels([])
+    ax.grid(color="#333b48", linestyle="--", linewidth=0.8)
+    ax.spines["polar"].set_color("#444c5c")
+    ax.legend(loc="upper right", bbox_to_anchor=(1.28, 1.12), facecolor="#1e222b", edgecolor="none", labelcolor="white")
+    ax.set_title(f"{t1} vs {t2} — Lig İçi Profil Kıyaslaması", color="white", fontsize=12, pad=18)
+    return fig
 
 @st.cache_data
 def euro2024_takim_takip(takim: str):
@@ -151,30 +265,46 @@ def euro2024_optimizasyon_ve_oyuncular(match_id: int, rakip_takim: str):
     }
 
 # ==========================================
+# SOL MENÜ (LİG & SEZON SEÇİMİ)
+# ==========================================
+with st.sidebar:
+    st.header("⚙️ Lig & Sezon Ayarları")
+    secilen_lig_adi = st.selectbox("Lig Seç:", list(LIGLER.keys()), index=0)
+    secilen_sezon_adi = st.selectbox("Sezon Seç:", list(SEZONLAR.keys()), index=0)
+    if st.button("🔄 Verileri Zorla Yenile"):
+        st.cache_data.clear()
+        st.rerun()
+    st.caption("Veri Kaynakları: football-data.co.uk & StatsBomb Open Data")
+
+# ==========================================
 # ARAYÜZ SEKMELERİ
 # ==========================================
-tab_sl, tab_euro = st.tabs(["🇹🇷 Süper Lig (Puan Durumu, Tahmin & Maç Analizi)", "🇪🇺 Euro 2024 (Saha, Oyuncu & PDF)"])
+tab_lig, tab_radar, tab_euro = st.tabs([
+    f"{secilen_lig_adi} (Puan, Tahmin & Maç)",
+    "📈 Elo Güç Sıralaması & Radar Kıyaslama",
+    "🇪🇺 Euro 2024 (Saha, Oyuncu & PDF)"
+])
 
-# --- SEKME 1: SÜPER LİG ---
-with tab_sl:
-    st.markdown("Süper Lig 2024-25 sezonu puan durumu, Poisson skor tahmini ve maç istatistikleri.")
+with st.spinner(f"{secilen_lig_adi} ({secilen_sezon_adi}) verileri yükleniyor..."):
+    lig_cevap = lig_maclari_getir(LIGLER[secilen_lig_adi], SEZONLAR[secilen_sezon_adi])
 
-    if st.button("🔄 Süper Lig Verilerini Yükle / Yenile", type="primary"):
-        with st.spinner("Süper Lig sezon verileri çekiliyor..."):
-            sl_cevap = superlig_maclari_getir()
-            if "hata" in sl_cevap:
-                st.error(sl_cevap["hata"])
-            else:
-                st.session_state["sl_maclar"] = sl_cevap["maclar"]
+if "hata" in lig_cevap:
+    st.error(lig_cevap["hata"])
+    tum_maclar_df = pd.DataFrame()
+    takim_listesi = []
+else:
+    tum_maclar_df = pd.DataFrame(lig_cevap["maclar"])
+    takim_listesi = sorted(list(set(tum_maclar_df["ev_sahibi"]).union(set(tum_maclar_df["deplasman"]))))
 
-    if "sl_maclar" in st.session_state and len(st.session_state["sl_maclar"]) > 0:
-        tum_maclar_df = pd.DataFrame(st.session_state["sl_maclar"])
-        takim_listesi = sorted(list(set(tum_maclar_df["ev_sahibi"]).union(set(tum_maclar_df["deplasman"]))))
+# --- SEKME 1: LİG ANALİZİ ---
+with tab_lig:
+    st.markdown(f"**{secilen_lig_adi} {secilen_sezon_adi}** sezonu puan durumu, Poisson skor tahmini ve maç istatistikleri.")
 
-        with st.expander("🏆 Süper Lig Puan Durumu & Son 5 Maç Formu", expanded=True):
-            kronolojik = tum_maclar_df.sort_values("tarih")
+    if not tum_maclar_df.empty:
+        kronolojik = tum_maclar_df.sort_values("tarih")
+
+        with st.expander(f"🏆 {secilen_lig_adi} Puan Durumu & Son 5 Maç Formu", expanded=True):
             tablo = {t: {"O": 0, "G": 0, "B": 0, "M": 0, "AG": 0, "YG": 0, "P": 0, "Form": []} for t in takim_listesi}
-
             for _, r in kronolojik.iterrows():
                 ev, dep, eg, dg = r["ev_sahibi"], r["deplasman"], r["ev_gol"], r["dep_gol"]
                 tablo[ev]["O"] += 1; tablo[dep]["O"] += 1
@@ -290,11 +420,65 @@ with tab_sl:
             st.download_button(
                 label="📄 Bu Maçın Raporunu PDF İndir",
                 data=grafigi_pdf_yap(fig),
-                file_name=f"superlig_{s['ev_sahibi']}_{s['deplasman']}.pdf",
+                file_name=f"mac_raporu_{s['ev_sahibi']}_{s['deplasman']}.pdf",
                 mime="application/pdf"
             )
 
-# --- SEKME 2: EURO 2024 ---
+# --- SEKME 2: ELO & RADAR KIYASLAMA ---
+with tab_radar:
+    if not tum_maclar_df.empty:
+        kronolojik = tum_maclar_df.sort_values("tarih")
+        elo_df, elo_gecmis = elo_hesapla(kronolojik, takim_listesi)
+        ozet_df = takim_istatistik_ozeti(tum_maclar_df, takim_listesi)
+
+        st.subheader(f"📈 {secilen_lig_adi} Dinamik Elo Güç Sıralaması")
+        e_col1, e_col2 = st.columns([1, 1.4])
+        with e_col1:
+            st.dataframe(elo_df, use_container_width=True, height=380)
+        with e_col2:
+            varsayilan_takimlar = elo_df["Takım"].head(4).tolist()
+            trend_takimlar = st.multiselect(
+                "Sezon İçi Elo Trendini Karşılaştır:",
+                takim_listesi,
+                default=varsayilan_takimlar
+            )
+            if trend_takimlar:
+                max_mac = max(len(elo_gecmis[t]) for t in trend_takimlar)
+                trend_data = {}
+                for t in trend_takimlar:
+                    seri = elo_gecmis[t]
+                    trend_data[t] = seri + [None] * (max_mac - len(seri))
+                trend_df = pd.DataFrame(trend_data)
+                trend_df.index.name = "Maç Sayısı"
+                st.line_chart(trend_df, height=310)
+
+        st.divider()
+        st.subheader("🕸️ Takım Profil Kıyaslaması (Radar Grafiği)")
+        r_col1, r_col2 = st.columns(2)
+        with r_col1:
+            r_t1 = st.selectbox("1. Takım (Mavi):", takim_listesi, index=0, key="radar_t1")
+        with r_col2:
+            r_t2 = st.selectbox("2. Takım (Kırmızı):", takim_listesi, index=1, key="radar_t2")
+
+        if r_t1 != r_t2:
+            g_col, t_col = st.columns([1.2, 1])
+            with g_col:
+                radar_fig = radar_grafigi_ciz(ozet_df, r_t1, r_t2)
+                st.pyplot(radar_fig)
+                st.download_button(
+                    label="📄 Radar Kıyaslamasını PDF İndir",
+                    data=grafigi_pdf_yap(radar_fig),
+                    file_name=f"radar_{r_t1}_vs_{r_t2}.pdf",
+                    mime="application/pdf"
+                )
+            with t_col:
+                st.markdown("**Maç Başına Ortalama Değerler**")
+                kiyas_df = ozet_df.loc[[r_t1, r_t2]].T.round(2)
+                st.dataframe(kiyas_df, use_container_width=True)
+        else:
+            st.info("Kıyaslama için iki farklı takım seç.")
+
+# --- SEKME 3: EURO 2024 ---
 with tab_euro:
     st.markdown("Euro 2024 verileriyle rakip analiz, minimum riskli hücum koridoru ve oyuncu liderleri.")
 
@@ -372,6 +556,10 @@ with tab_euro:
             st.markdown("**🔥 En Çok Pres Yapan 5 Oyuncu**")
             pres_df = pd.DataFrame(list(detay["pres_liderleri"].items()), columns=["Oyuncu", "Pres"])
             st.bar_chart(pres_df.set_index("Oyuncu"), color="#ff4b4b")
+        with o_col2:
+            st.markdown("**🎯 En Çok Pas Yapan 5 Oyuncu**")
+            pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
+            st.bar_chart(pas_df.set_index("Oyuncu"), color="#00d4ff")
         with o_col2:
             st.markdown("**🎯 En Çok Pas Yapan 5 Oyuncu**")
             pas_df = pd.DataFrame(list(detay["pas_liderleri"].items()), columns=["Oyuncu", "Pas"])
